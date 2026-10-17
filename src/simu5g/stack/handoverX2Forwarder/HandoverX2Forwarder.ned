@@ -1,0 +1,37 @@
+//
+//                  Simu5G
+//
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
+//
+// This file is part of a software released under the license included in file
+// "license.pdf". Please read LICENSE and README files before using it.
+// The above files and the present reference are part of the software itself,
+// and cannot be removed from it.
+//
+
+package simu5g.stack.handoverX2Forwarder;
+
+//
+// Forwards the downlink a handover source holds for a UE leg to the target base
+// station over X2-U, and delivers what arrives from a source to this node's
+// ~HandoverPacketHolderEnb: the data forwarding of the handover, between the source's
+// and the target's packet holders, through the ~LteX2Manager. The handover's
+// signaling is the base stations' control plane's (~ConnectionControlEnb).
+//
+simple HandoverX2Forwarder like IHandoverX2Forwarder
+{
+    parameters:
+        @display("i=block/cogwheel");
+        @class("HandoverX2Forwarder");
+
+        bool losslessHandover = default(false);
+
+    gates:
+        //# Connections to the X2 Manager
+        input x2ManagerIn;
+        output x2ManagerOut;
+
+        output tunnelOut; // Data packets received via the X2 tunnel during handover
+        input dataIn; // Data packets from HandoverPacketHolder to forward via X2
+}
