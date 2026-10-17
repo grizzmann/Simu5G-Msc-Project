@@ -17,7 +17,7 @@ import inet.common.MessageDispatcher;
 import simu5g.stack.ICellularNic;
 import simu5g.x2.LteX2App;
 import inet.linklayer.ppp.PppInterface;
-import inet.mobility.static.StationaryMobility;
+import inet.mobility.contract.IMobility;
 import inet.networklayer.common.InterfaceTable;
 import inet.networklayer.contract.INetworkLayer;
 import inet.transportlayer.sctp.Sctp;
@@ -119,7 +119,9 @@ module eNodeB
             parameters:
                 @display("p=110,158;is=s");
         }
-        mobility: StationaryMobility {
+        // stationary by default; a moving base station, such as a LEO satellite
+        // (see ~NtnChannelModel), selects another mobility model
+        mobility: <default("StationaryMobility")> like IMobility {
             parameters:
                 @display("p=110,343;is=s");
         }

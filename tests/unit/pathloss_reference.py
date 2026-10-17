@@ -20,6 +20,8 @@ rather than against itself:
     3GPP TR 36.814 v9.2.0,  Table A.2.1.1-2, Table B.1.2.1-1 and Table B.1.2.1-2
     3GPP TR 36.873 v12.7.0, Table 7.1-1, Table 7.2-1, Table 7.2-2 and Table 7.3-6
     3GPP TR 38.901 v16.1.0, Table 7.4.1-1, Table 7.4.2-1 and section 7.4.3
+    3GPP TR 38.811 v15.4.0, Table 6.6.1-1, Tables 6.6.2-1 to 6.6.2-3,
+                            Table 6.6.6.2.1-1, eq. 6.6-2, 6.6-3, 6.6-8, 6.6-13
 
 Nothing here is adjusted to match the model: where a formula and the model
 disagreed, the formula won and the model was corrected.
@@ -449,6 +451,209 @@ def t901_o2i_highloss_mean(fc, dIn):
     l_iirglass = 23 + 0.3 * fc
     l_concrete = 5 + 4 * fc
     return 5 - 10 * log10(0.7 * 10 ** (-l_iirglass / 10) + 0.3 * 10 ** (-l_concrete / 10)) + 0.5 * dIn
+
+
+# ============================================================== TR 38.811
+# 3GPP TR 38.811 v15.4.0, section 6.6 (large scale model of the link between
+# a satellite or HAPS and a ground terminal). The tables below are text in the
+# 3GPP source document; the equations are embedded objects, read from the
+# metafile renderings stored with them.
+#
+# The NTN settings are reported as numbers:
+#   ntn     0 dense urban, 1 urban, 2 suburban, 3 rural
+#   band    0 S band, 1 Ka band (the columns of tables 6.6.2-1 to 6.6.2-3)
+#   geo     how a flat-playground position maps onto the report's sphere:
+#           0 spherical, 1 flat, 2 flat elevation with the eq. 6.6-3 range
+#           (the mapping of Simu5G 1.3.0)
+#   interp  0 nearest reference elevation angle (sections 6.6.1 and 6.6.2),
+#           1 linear interpolation between them (Simu5G 1.3.0; not the report)
+#   scint, eq  scintillation loss enabled, terminal within +-20 deg of the
+#           magnetic equator
+#   Az      zenith attenuation of the atmospheric gases [dB]
+
+# Section 6.3: "The Earth is approximated as a true sphere with radius of 6371 km"
+T811_EARTH_RADIUS = 6371e3
+T811_REF_ANGLES = (10, 20, 30, 40, 50, 60, 70, 80, 90)
+
+# Table 6.6.1-1: LOS probability [%], per reference elevation angle
+T811_LOS_PERCENT = {
+    #                     10    20    30    40    50    60    70    80    90
+    'dense urban':     (28.2, 33.1, 39.8, 46.8, 53.7, 61.2, 73.8, 82.0, 98.1),
+    'urban':           (24.6, 38.6, 49.3, 61.3, 72.6, 80.5, 91.9, 96.8, 99.2),
+    'suburban, rural': (78.2, 86.9, 91.9, 92.9, 93.5, 94.0, 94.9, 95.2, 99.8),
+}
+
+# Tables 6.6.2-1 (dense urban), 6.6.2-2 (urban), 6.6.2-3 (suburban and rural),
+# row by row:   S band: sigma_SF LOS, sigma_SF NLOS, CL NLOS,
+#              Ka band: sigma_SF LOS, sigma_SF NLOS, CL NLOS     [dB]
+T811_SF_CL = {
+    'dense urban': {
+        10: (3.5, 15.5, 34.3, 2.9, 17.1, 44.3),
+        20: (3.4, 13.9, 30.9, 2.4, 17.1, 39.9),
+        30: (2.9, 12.4, 29.0, 2.7, 15.6, 37.5),
+        40: (3.0, 11.7, 27.7, 2.4, 14.6, 35.8),
+        50: (3.1, 10.6, 26.8, 2.4, 14.2, 34.6),
+        60: (2.7, 10.5, 26.2, 2.7, 12.6, 33.8),
+        70: (2.5, 10.1, 25.8, 2.6, 12.1, 33.3),
+        80: (2.3, 9.2, 25.5, 2.8, 12.3, 33.0),
+        90: (1.2, 9.2, 25.5, 0.6, 12.3, 32.9),
+    },
+    'urban': {
+        10: (4, 6, 34.3, 4, 6, 44.3),
+        20: (4, 6, 30.9, 4, 6, 39.9),
+        30: (4, 6, 29.0, 4, 6, 37.5),
+        40: (4, 6, 27.7, 4, 6, 35.8),
+        50: (4, 6, 26.8, 4, 6, 34.6),
+        60: (4, 6, 26.2, 4, 6, 33.8),
+        70: (4, 6, 25.8, 4, 6, 33.3),
+        80: (4, 6, 25.5, 4, 6, 33.0),
+        90: (4, 6, 25.5, 4, 6, 32.9),
+    },
+    'suburban, rural': {
+        10: (1.79, 8.93, 19.52, 1.9, 10.7, 29.5),
+        20: (1.14, 9.08, 18.17, 1.6, 10.0, 24.6),
+        30: (1.14, 8.78, 18.42, 1.9, 11.2, 21.9),
+        40: (0.92, 10.25, 18.28, 2.3, 11.6, 20.0),
+        50: (1.42, 10.56, 18.63, 2.7, 11.8, 18.7),
+        60: (1.56, 10.74, 17.68, 3.1, 10.8, 17.8),
+        70: (0.85, 10.17, 16.50, 3.0, 10.8, 17.2),
+        80: (0.72, 11.52, 16.30, 3.6, 10.8, 16.9),
+        90: (0.72, 11.52, 16.30, 0.4, 10.8, 16.8),
+    },
+}
+
+# Table 6.6.6.2.1-1: tropospheric attenuation with 99% probability at 20 GHz
+# in Toulouse [dB], per reference elevation angle -- the baseline PL_s of
+# system-level simulations above 6 GHz
+T811_TROPOSPHERIC = (1.08, 0.48, 0.30, 0.22, 0.17, 0.13, 0.12, 0.12, 0.12)
+
+
+def _t811_table(ntn):
+    return ('dense urban', 'urban', 'suburban, rural', 'suburban, rural')[int(ntn)]
+
+
+def _t811_at(values, elev, interp):
+    """Value of a table given at T811_REF_ANGLES for the elevation elev."""
+    if interp:
+        if elev <= 10:
+            return values[0]
+        if elev >= 90:
+            return values[-1]
+        i = int(math.floor((elev - 10) / 10))
+        f = (elev - 10) / 10 - i
+        return values[i] + f * (values[i + 1] - values[i])
+    # "taken from the nearest reference elevation angle"; an angle halfway
+    # between two takes the higher one
+    nearest = 0
+    for k, ref in enumerate(T811_REF_ANGLES):
+        if abs(elev - ref) <= abs(elev - T811_REF_ANGLES[nearest]):
+            nearest = k
+    return values[nearest]
+
+
+def _t811_geometry(d2D, dz, geo):
+    """(elevation [deg], slant range [m]) of a platform dz above the terminal
+    at horizontal playground distance d2D."""
+    geo = int(geo)
+    if geo == 1:
+        return math.degrees(math.atan2(dz, d2D)), math.hypot(d2D, dz)
+    if geo == 2:
+        elev = min(90.0, max(0.0, math.degrees(math.atan2(dz, d2D))))
+        return elev, t811_slant_range(elev, dz)
+    # On the sphere: the terminal at (0, R), the platform at altitude dz above
+    # the surface point at central angle d2D / R, both in the x-z plane. The
+    # terminal's local vertical is +z, so the elevation is the angle of the
+    # terminal-to-platform vector above the x axis, and the slant range its
+    # length -- computed from the vector, not from eq. 6.6-3.
+    R = T811_EARTH_RADIUS
+    g = d2D / R
+    vx = (R + dz) * math.sin(g)
+    vz = (R + dz) * math.cos(g) - R
+    return math.degrees(math.atan2(vz, vx)), math.hypot(vx, vz)
+
+
+def t811_fspl(d, fc):
+    # eq. 6.6-2: FSPL(d, fc) = 32.45 + 20 log10(fc) + 20 log10(d), d in m, fc in GHz
+    return 32.45 + 20 * log10(fc) + 20 * log10(d)
+
+
+def t811_slant_range(elev, h0):
+    # eq. 6.6-3: d = sqrt(R_E^2 sin^2(alpha) + h0^2 + 2 h0 R_E) - R_E sin(alpha)
+    R = T811_EARTH_RADIUS
+    s = math.sin(math.radians(elev))
+    return math.sqrt(R * R * s * s + h0 * h0 + 2 * h0 * R) - R * s
+
+
+def t811_elevation(d2D, dz, geo):
+    return _t811_geometry(d2D, dz, geo)[0]
+
+
+def t811_slant(d2D, dz, geo):
+    return _t811_geometry(d2D, dz, geo)[1]
+
+
+def t811_auto_band(fc):
+    # the model's convention for the band of tables 6.6.2-x: S below 6 GHz
+    return 0.0 if fc < 6 else 1.0
+
+
+def t811_p_los(elev, ntn, interp):
+    percent = T811_LOS_PERCENT[_t811_table(ntn)]
+    return _t811_at(tuple(p / 100 for p in percent), elev, interp)
+
+
+def _t811_column(ntn, band, which):
+    # which: 0 sigma_SF LOS, 1 sigma_SF NLOS, 2 CL NLOS
+    rows = T811_SF_CL[_t811_table(ntn)]
+    return tuple(rows[a][3 * int(band) + which] for a in T811_REF_ANGLES)
+
+
+def t811_sigma(elev, ntn, band, los, interp):
+    return _t811_at(_t811_column(ntn, band, 0 if los else 1), elev, interp)
+
+
+def t811_cl(elev, ntn, band, los, interp):
+    # "When the UE is in LOS condition, clutter loss is negligible and should
+    # be set to 0 dB in the basic path loss model."
+    if los:
+        return 0.0
+    return _t811_at(_t811_column(ntn, band, 2), elev, interp)
+
+
+def t811_atmospheric(elev, Az):
+    # eq. 6.6-8: PL_A(alpha, f) = A_zenith(f) / sin(alpha)
+    return Az / math.sin(math.radians(elev))
+
+
+def t811_scintillation(elev, fc, eq, interp):
+    # Section 6.6.6.1: ionospheric, only below 6 GHz, and only within about
+    # +-20 deg of the magnetic equator (PL_s = 0 elsewhere). Eq. 6.6-13,
+    # A_IS = P_fluc / sqrt(2), with step 2's scaling P_fluc = P_fluc(4 GHz)
+    # (f/4)^-1.5 and the baseline P_fluc(4 GHz) = 1.1 dB: 2.2 dB at 2 GHz.
+    if fc < 6:
+        return 1.1 * (fc / 4) ** -1.5 / math.sqrt(2) if eq else 0.0
+    # Section 6.6.6.2: tropospheric, only above 6 GHz; table 6.6.6.2.1-1
+    if fc > 6:
+        return _t811_at(T811_TROPOSPHERIC, elev, interp)
+    return 0.0
+
+
+def t811_pathloss(d2D, dz, fc, ntn, band, los, geo, interp, scint, eq, Az):
+    # eq. 6.6-1 without the shadow fading and without PL_e (outdoor terminal):
+    # FSPL + CL + PL_g + PL_s
+    elev, d = _t811_geometry(d2D, dz, geo)
+    pl = t811_fspl(d, fc) + t811_cl(elev, ntn, band, los, interp) + t811_atmospheric(elev, Az)
+    if scint:
+        pl += t811_scintillation(elev, fc, eq, interp)
+    return pl
+
+
+def t811_sigma_link(d2D, dz, ntn, band, los, geo, interp):
+    return t811_sigma(t811_elevation(d2D, dz, geo), ntn, band, los, interp)
+
+
+def t811_p_los_link(d2D, dz, ntn, geo, interp):
+    return t811_p_los(t811_elevation(d2D, dz, geo), ntn, interp)
 
 
 # ================================================================= grading
