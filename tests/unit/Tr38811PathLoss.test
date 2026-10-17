@@ -1,0 +1,240 @@
+%description:
+
+Large-scale model of Tr38811PathLossModel -- the link between a satellite or
+HAPS and a ground terminal -- checked against section 6.6 of 3GPP TR 38.811
+v15.4.0:
+
+- the free-space path loss of eq. 6.6-2 and the slant range of eq. 6.6-3;
+- the elevation angle and slant range the model derives from a playground
+  position under each of its three geometries; for the spherical one the
+  reference computes the slant range from the positions on the sphere of
+  section 6.3 rather than from eq. 6.6-3, so these cases also check that the
+  model's elevation is consistent with eq. 6.6-3;
+- the LOS probability of table 6.6.1-1, and the shadow fading sigma and the
+  clutter loss of tables 6.6.2-1 to 6.6.2-3, in every scenario and band, at the
+  reference angles, between them, at the halfway points (which take the higher
+  reference angle) and outside the table range -- with the nearest-angle rule
+  of the report, and with the linear interpolation of Simu5G 1.3.0;
+- the scintillation loss of section 6.6.6 (ionospheric below 6 GHz,
+  tropospheric above) and the atmospheric absorption of eq. 6.6-8;
+- the complete deterministic path loss FSPL + CL + PL_g + PL_s through both the
+  PathLossModel interface and pathLoss().
+
+Each case names the formula of pathloss_reference.py it is to be graded
+against; the formulas themselves are quoted there.
+
+%includes:
+#include "PathLossTestUtil.h"
+#include "simu5g/stack/phy/channelmodel/Tr38811PathLossModel.h"
+
+%global:
+using namespace simu5g;
+using namespace simu5g::unittest;
+
+typedef Tr38811PathLossModel M;
+
+// Configure the model for a carrier frequency and NTN settings
+static void setUp(M& m, omnetpp::cComponent *owner, double fcGHz, const M::Config& cfg)
+{
+    ScenarioParams p;
+    p.carrierFrequencyGHz = fcGHz;
+    p.apply(m, owner);
+    m.configure(cfg);
+}
+
+// The band code the reference script uses: 0 S band, 1 Ka band
+static double bandCode(const M& m)
+{
+    return m.getEffectiveBand() == M::S_BAND ? 0 : 1;
+}
+
+static double geoCode(const M::Config& cfg)
+{
+    return cfg.geometry == M::SPHERICAL ? 0 : cfg.geometry == M::FLAT ? 1 : 2;
+}
+
+static M::Config config(M::NtnScenario scenario, M::FrequencyBand band, bool interpolate)
+{
+    M::Config cfg;
+    cfg.scenario = scenario;
+    cfg.band = band;
+    cfg.interpolateElevation = interpolate;
+    return cfg;
+}
+
+%activity:
+CaseRecorder probe(this, 1e-6);
+M m;
+M::Config cfg;
+
+// ---- eq. 6.6-2: free-space path loss ---------------------------------
+for (double fc : { 2.0, 20.0, 30.0 }) {
+    setUp(m, this, fc, M::Config());
+    for (double d : { 20e3, 600.52e3, 1932.25e3, 35786e3, 40586e3 })
+        probe.record("t811_fspl", { { "d", d }, { "fc", fc } }, m.freeSpacePathLoss(d));
+}
+
+// ---- eq. 6.6-3: slant range ------------------------------------------
+for (double h0 : { 20e3, 600e3, 1200e3, 35786e3 })
+    for (double elev : { 10.0, 27.5, 45.0, 80.0, 90.0 })
+        probe.record("t811_slant_range", { { "elev", elev }, { "h0", h0 } }, M::slantRange(elev, h0));
+
+// ---- geometry: elevation and slant range of a playground position -----
+// zenith, the 25 km footprint edge of a LEO at 600 km, low elevations, a HAPS
+// and a GEO satellite
+const std::pair<double, double> positions[] = {
+    { 0, 600e3 }, { 25e3, 600e3 }, { 500e3, 600e3 }, { 1500e3, 600e3 }, { 2500e3, 600e3 },
+    { 0, 20e3 }, { 30e3, 20e3 }, { 100e3, 20e3 },
+    { 0, 35786e3 }, { 4000e3, 35786e3 },
+};
+for (M::Geometry g : { M::SPHERICAL, M::FLAT, M::FLAT_ELEVATION_SPHERICAL_RANGE }) {
+    cfg = M::Config();
+    cfg.geometry = g;
+    setUp(m, this, 2.0, cfg);
+    for (const auto& [d2D, dz] : positions) {
+        M::LinkGeometry geometry = m.computeGeometry(d2D, dz);
+        probe.record("t811_elevation", { { "d2D", d2D }, { "dz", dz }, { "geo", geoCode(cfg) } }, geometry.elevation);
+        probe.record("t811_slant", { { "d2D", d2D }, { "dz", dz }, { "geo", geoCode(cfg) } }, geometry.slantRange);
+    }
+}
+
+// ---- band of tables 6.6.2-x ------------------------------------------
+for (double fc : { 0.7, 2.0, 5.99, 6.0, 12.0, 20.0, 30.0 }) {
+    setUp(m, this, fc, M::Config());
+    probe.record("t811_auto_band", { { "fc", fc } }, bandCode(m));
+}
+
+// ---- table 6.6.1-1: LOS probability ----------------------------------
+// every reference angle, values in between, halfway (-> the higher angle),
+// and outside the table
+const double elevations[] = { 3, 10, 14.9, 15, 15.1, 20, 25, 30, 34.9, 37, 44.99, 45, 50,
+                              55, 60, 63, 65, 70, 75, 80, 85, 89, 90 };
+for (bool interpolate : { false, true }) {
+    for (M::NtnScenario scenario : { M::DENSE_URBAN, M::URBAN, M::SUBURBAN, M::RURAL }) {
+        setUp(m, this, 2.0, config(scenario, M::AUTO_BAND, interpolate));
+        for (double elev : elevations)
+            probe.record("t811_p_los", { { "elev", elev }, { "ntn", static_cast<double>(scenario) }, { "interp", static_cast<double>(interpolate) } },
+                    m.losProbability(elev));
+    }
+}
+
+// ---- tables 6.6.2-1 to 6.6.2-3: shadow fading sigma and clutter loss ---
+for (bool interpolate : { false, true }) {
+    for (M::NtnScenario scenario : { M::DENSE_URBAN, M::URBAN, M::SUBURBAN, M::RURAL }) {
+        for (M::FrequencyBand band : { M::S_BAND, M::KA_BAND }) {
+            setUp(m, this, band == M::S_BAND ? 2.0 : 20.0, config(scenario, band, interpolate));
+            for (bool los : { true, false }) {
+                for (double elev : elevations) {
+                    std::initializer_list<std::pair<const char *, double>> args = {
+                        { "elev", elev }, { "ntn", static_cast<double>(scenario) }, { "band", bandCode(m) },
+                        { "los", static_cast<double>(los) }, { "interp", static_cast<double>(interpolate) } };
+                    probe.record("t811_sigma", args, m.shadowingStdDev(elev, los));
+                    probe.record("t811_cl", args, m.clutterLoss(elev, los));
+                }
+            }
+        }
+    }
+}
+
+// An explicit band overrides the automatic choice: the Ka-band tables at 2 GHz
+setUp(m, this, 2.0, config(M::DENSE_URBAN, M::KA_BAND, false));
+probe.record("t811_cl", { { "elev", 30 }, { "ntn", 0 }, { "band", 1 }, { "los", 0 }, { "interp", 0 } }, m.clutterLoss(30, false));
+
+// ---- section 6.6.6: scintillation loss -------------------------------
+for (bool interpolate : { false, true }) {
+    for (bool equatorial : { false, true }) {
+        for (double fc : { 0.8, 2.0, 3.5, 6.0, 12.0, 20.0, 30.0 }) {
+            cfg = config(M::URBAN, M::AUTO_BAND, interpolate);
+            cfg.equatorialIonosphericScintillation = equatorial;
+            setUp(m, this, fc, cfg);
+            for (double elev : { 10.0, 12.0, 15.0, 33.0, 55.0, 75.0, 90.0 })
+                probe.record("t811_scintillation", { { "elev", elev }, { "fc", fc }, { "eq", static_cast<double>(equatorial) },
+                        { "interp", static_cast<double>(interpolate) } }, m.scintillationLoss(elev));
+        }
+    }
+}
+
+// ---- eq. 6.6-8: atmospheric absorption -------------------------------
+for (double az : { 0.0, 0.1, 0.35 }) {
+    cfg = M::Config();
+    cfg.zenithAttenuation = az;
+    setUp(m, this, 20.0, cfg);
+    for (double elev : { 5.0, 10.0, 30.0, 61.3, 90.0 })
+        probe.record("t811_atmospheric", { { "elev", elev }, { "Az", az } }, m.atmosphericLoss(elev));
+}
+
+// ---- the complete deterministic path loss ----------------------------
+struct PathLossCase
+{
+    double fc;
+    M::NtnScenario scenario;
+    M::Geometry geometry;
+    bool interpolate, scintillation, equatorial;
+    double az;
+};
+const PathLossCase pathLossCases[] = {
+    { 2.0, M::URBAN, M::SPHERICAL, false, true, false, 0.0 },        // S band, mid latitudes
+    { 2.0, M::SUBURBAN, M::SPHERICAL, false, true, true, 0.0 },      // S band, equatorial
+    { 20.0, M::DENSE_URBAN, M::SPHERICAL, false, true, false, 0.3 }, // Ka band, gases
+    { 30.0, M::RURAL, M::FLAT, false, true, false, 0.15 },
+    { 2.0, M::URBAN, M::FLAT_ELEVATION_SPHERICAL_RANGE, true, false, false, 0.0 },  // Simu5G 1.3.0
+};
+for (const PathLossCase& c : pathLossCases) {
+    cfg = config(c.scenario, M::AUTO_BAND, c.interpolate);
+    cfg.geometry = c.geometry;
+    cfg.scintillationLoss = c.scintillation;
+    cfg.equatorialIonosphericScintillation = c.equatorial;
+    cfg.zenithAttenuation = c.az;
+    setUp(m, this, c.fc, cfg);
+    for (const auto& [d2D, dz] : positions) {
+        if (m.computeGeometry(d2D, dz).elevation <= 0)
+            continue;  // below the horizon: no link
+        for (bool los : { true, false }) {
+            std::initializer_list<std::pair<const char *, double>> args = {
+                { "d2D", d2D }, { "dz", dz }, { "fc", c.fc }, { "ntn", static_cast<double>(c.scenario) },
+                { "band", bandCode(m) }, { "los", static_cast<double>(los) }, { "geo", geoCode(cfg) },
+                { "interp", static_cast<double>(c.interpolate) }, { "scint", static_cast<double>(c.scintillation) },
+                { "eq", static_cast<double>(c.equatorial) }, { "Az", c.az } };
+            // through pathLoss(), and through the PathLossModel interface, which
+            // takes the distance pair and derives the height difference from it
+            probe.record("t811_pathloss", args, m.pathLoss(m.computeGeometry(d2D, dz), los));
+            probe.record("t811_pathloss", args, m.computePathLoss(std::hypot(d2D, dz), d2D, los));
+        }
+        std::initializer_list<std::pair<const char *, double>> linkArgs = {
+            { "d2D", d2D }, { "dz", dz }, { "ntn", static_cast<double>(c.scenario) }, { "band", bandCode(m) },
+            { "los", 0 }, { "geo", geoCode(cfg) }, { "interp", static_cast<double>(c.interpolate) } };
+        probe.record("t811_sigma_link", linkArgs, m.getShadowingStdDev(std::hypot(d2D, dz), d2D, false));
+        probe.record("t811_p_los_link", linkArgs, m.computeLosProbability(std::hypot(d2D, dz), d2D));
+    }
+}
+
+// ---- conventions of the model ----------------------------------------
+setUp(m, this, 2.0, M::Config());
+probe.expectValue("antenna pattern of the platform is not modeled", m.computeAngularAttenuation(30, 100), 0.0);
+
+cfg = M::Config();
+cfg.scintillationLoss = false;
+cfg.equatorialIonosphericScintillation = true;
+setUp(m, this, 2.0, cfg);
+probe.expectValue("scintillation loss disabled", m.scintillationLoss(30), 0.0);
+
+cfg = M::Config();
+cfg.zenithAttenuation = 0.3;
+setUp(m, this, 20.0, cfg);
+probe.expectRejected("atmospheric absorption at 0 deg elevation", [&]() { m.atmosphericLoss(0); });
+
+probe.summary();
+
+%postrun-command: ../../pathloss_reference.py --grade test.out >verdict.txt
+
+%contains: verdict.txt
+graded=2270 failures=0
+
+%not-contains: verdict.txt
+FAILED
+
+%contains: stdout
+modelchecks=3 modelfailures=0
+
+%not-contains: stdout
+FAILED

@@ -1,0 +1,182 @@
+//
+//                  Simu5G
+//
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
+//
+// This file is part of a software released under the license included in file
+// "license.pdf". Please read LICENSE and README files before using it.
+// The above files and the present reference are part of the software itself,
+// and cannot be removed from it.
+//
+
+package simu5g.stack.phy.channelmodel;
+
+//
+// Channel model for networks of non-terrestrial (satellite or HAPS) and
+// terrestrial base stations.
+//
+// A link whose base station is higher than satelliteAltitudeThreshold is an
+// NTN link, and is evaluated with the large-scale model of 3GPP TR 38.811,
+// "Study on New Radio (NR) to support non-terrestrial networks", v15.4.0,
+// September 2020, section 6.6:
+//
+//   PL = FSPL(d, fc) + CL(alpha, fc) + SF + PL_g + PL_s
+//
+// -- the free-space path loss over the slant range d (eq. 6.6-2, 6.6-3), the
+// clutter loss of tables 6.6.2-1 to 6.6.2-3 (0 dB in LOS), the shadow fading
+// with the sigma of the same tables, the atmospheric absorption of eq. 6.6-8
+// and the scintillation loss of section 6.6.6. The LOS state is drawn from
+// table 6.6.1-1. The building entry loss is not modeled: the report considers
+// satellite terminals outdoor only, and insideBuilding has no effect on NTN
+// links. Every other link is evaluated exactly as ~StochasticChannelModel
+// evaluates it, with the propagation study selected by pathLossType; with no
+// base station above the threshold, the model behaves exactly like its base
+// type with the same pathLossType.
+//
+// The elevation-dependent table values are taken at the reference elevation
+// angle nearest to the actual one, as the report prescribes. Fading,
+// interference and the reception decision are those of ~StochasticChannelModel.
+// Channel state (LOS, shadowing, fading) is kept per (UE, platform) pair, so
+// the links of a UE to different platforms are independent.
+//
+// Use it on both ends of every NTN link: the base-station NIC (channelModelType)
+// and the UE NIC leg on the same carrier (channelModelType, or
+// nrChannelModelType for the NR leg of a dual-leg UE NIC). An NTN platform is
+// an ordinary ~gNodeB placed at its altitude with its mobility module (e.g.
+// mobility.initialZ = 600km, with a LinearMobility for a LEO pass); its phy
+// must keep the default txDirection = "OMNI". The NTN link budget uses
+// antennaGainSatellite at the platform and antennaGainUeSatellite at the UE,
+// the terrestrial one antennGainEnB and antennaGainUe.
+//
+// Broadcast frames -- among them the beacons the UEs measure for cell
+// selection and handover -- reach only the radios within the range of the
+// network's channelControl module, which its pMax, sat and alpha parameters
+// set to about 14 km by default. It must be extended beyond the slant range of
+// the platforms (e.g. pMax = 100000mW, sat = -150dBm), or the UEs never hear
+// them. See simulations/ntn for an example.
+//
+// Coming from Simu5G 1.3.0's NRChannelModel_Hybrid (whose parameter names were
+// snake_case, see ~StochasticChannelModel for the renames):
+//  - antennaGainEnB_Satellite, antennaGainUe_Satellite -> antennaGainSatellite,
+//    antennaGainUeSatellite;
+//  - antennaGainEnB_Terrestrial, antennaGainUe_Terrestrial -> antennGainEnB,
+//    antennaGainUe;
+//  - satelliteAltitudeThreshold, maxSatelliteSlantDistance, terrestrialMaxDistance,
+//    ntnScenario and satelliteDoppler keep their names, but the two distance
+//    limits are disabled by default and satelliteDoppler is off by default;
+//  - the terrestrial links now use the study selected by pathLossType
+//    (TR 38.901 by default); NRChannelModel_Hybrid used TR 36.873;
+//  - the tables are read at the nearest reference angle and the geometry is
+//    spherical; interpolateElevationTables = true and
+//    ntnGeometry = "flatElevationSphericalRange" reproduce 1.3.0;
+//  - the minimum elevation, fixed at 10 degrees in 1.3.0, is minElevationAngle.
+//
+simple NtnChannelModel extends StochasticChannelModel
+{
+    parameters:
+        @class("NtnChannelModel");
+
+        // Propagation study of the terrestrial links
+        pathLossType = default("Tr38901");
+
+        //
+        // NTN links
+        //
+
+        // A base station higher than this (its z coordinate) is an NTN
+        // platform. Lower it below the HAPS altitude (8-50 km) to treat HAPS
+        // as NTN platforms too.
+        double satelliteAltitudeThreshold @unit(m) = default(100km);
+
+        // Environment of the terminals, which selects the LOS probability
+        // (table 6.6.1-1) and the shadow fading and clutter loss tables (6.6.2-1:
+        // dense urban, 6.6.2-2: urban, 6.6.2-3: suburban and rural)
+        string ntnScenario @enum("DenseUrban","Urban","Suburban","Rural") = default("Urban");
+
+        // Which band's columns of tables 6.6.2-1 to 6.6.2-3 apply. The report
+        // tabulates the S band (around 2 GHz) and the Ka band (around 20/30 GHz)
+        // only; "auto" uses the S-band tables below 6 GHz and the Ka-band ones
+        // from 6 GHz up.
+        string ntnFrequencyBand @enum("auto","S","Ka") = default("auto");
+
+        // How the flat playground is mapped onto the report's spherical Earth
+        // (radius 6371 km, section 6.3) to obtain the elevation angle and the
+        // slant range of a link:
+        //  - "spherical": the horizontal distance between the UE and the platform
+        //    is the great-circle distance to the sub-platform point, and the
+        //    height difference is the platform altitude; the elevation follows
+        //    from that geometry, and the slant range from eq. 6.6-3.
+        //  - "flat": the playground is taken literally; the elevation is
+        //    atan(height difference / horizontal distance) and the slant range
+        //    is the distance between the two positions.
+        //  - "flatElevationSphericalRange": the flat elevation, then eq. 6.6-3.
+        //    Consistent with neither model except at zenith; this is what
+        //    Simu5G 1.3.0's NRChannelModel_Hybrid did, kept to reproduce it.
+        string ntnGeometry @enum("spherical","flat","flatElevationSphericalRange") = default("spherical");
+
+        // TR 38.811 takes the table values at the reference elevation angle
+        // (10, 20, ..., 90 deg) nearest to the actual one. Setting this
+        // interpolates linearly between the reference angles instead, as Simu5G
+        // 1.3.0 did; it is not part of the report.
+        bool interpolateElevationTables = default(false);
+
+        // Apply the baseline scintillation loss PL_s of section 6.6.6:
+        // ionospheric below 6 GHz (see equatorialIonosphericScintillation),
+        // tropospheric above 6 GHz (table 6.6.6.2.1-1, up to 1.08 dB at 10 deg)
+        bool scintillationLoss = default(true);
+
+        // Whether the UEs are within about +-20 deg of the magnetic equator,
+        // the only region where the ionospheric scintillation of section
+        // 6.6.6.1.4 applies: PL_s = 1.1 dB * (fc/4 GHz)^-1.5 / sqrt(2), 2.2 dB at
+        // 2 GHz. At other latitudes PL_s = 0 dB below 6 GHz.
+        bool equatorialIonosphericScintillation = default(false);
+
+        // Zenith attenuation A_zenith(fc) of the atmospheric gases, for
+        // PL_g = A_zenith / sin(elevation) (eq. 6.6-8). TR 38.811 refers to
+        // Figure 6 of ITU-R P.676 for its value; it is negligible below 10 GHz
+        // and mandatory to consider in the Ka band (table 6.10.1-1). 0 dB
+        // disables the term.
+        double zenithAtmosphericAttenuation @unit(dB) = default(0dB);
+
+        // The LOS state of an NTN link is re-drawn when the UE has moved
+        // correlationDistance, and when the elevation of the platform has changed
+        // by this much since the last draw (the report gives no temporal LOS
+        // model for a moving platform; 10 deg is the resolution of table 6.6.1-1
+        // and what Simu5G 1.3.0 used)
+        double losElevationDecorrelation @unit(deg) = default(10deg);
+
+        // Antenna gain of the NTN platform
+        double antennaGainSatellite @unit(dBi) = default(25dBi);
+        // Antenna gain of the UE towards an NTN platform
+        double antennaGainUeSatellite @unit(dBi) = default(5dBi);
+
+        // Coverage of the NTN links: a link to a platform seen below this
+        // elevation is cut off (attenuation 999 dB). The tables of TR 38.811
+        // start at 10 deg, which is also its typical minimum terminal elevation.
+        double minElevationAngle @unit(deg) = default(10deg);
+
+        // Coverage of the NTN links: a link longer than this slant range is
+        // cut off (attenuation 999 dB). Negative disables the check. For example,
+        // 600.52km gives a platform at 600 km altitude a footprint of 23.9 km
+        // radius with ntnGeometry = "spherical" (26.1 km with
+        // "flatElevationSphericalRange", 25.0 km with "flat").
+        double maxSatelliteSlantDistance @unit(m) = default(-1m);
+
+        // Use the relative radial speed of the platform and the UE as the
+        // Doppler speed of the Jakes fading of NTN links, instead of the UE
+        // speed. NOT part of TR 38.811: the Doppler of the platform's motion is
+        // common to all paths, since the paths leave the platform with no
+        // angular spread (section 6.8.1 and table note 8 of section 6.7.2), so
+        // it shifts the carrier but does not change the fading power. Offered
+        // only to reproduce Simu5G 1.3.0, whose option of the same name did this.
+        bool satelliteDoppler = default(false);
+
+        //
+        // Terrestrial links
+        //
+
+        // A terrestrial link longer than this (3D distance) is cut off
+        // (attenuation 999 dB). Negative disables the check.
+        double terrestrialMaxDistance @unit(m) = default(-1m);
+}

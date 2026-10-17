@@ -615,6 +615,7 @@ std::vector<double> StochasticChannelModel::getRSRP(const RadioLink& link, doubl
     // computeSpeed() derives from that history, so evaluating it afterwards would
     // yield a different value and hence different fading. Load-bearing ordering.
     double speed = computeSpeed(link.stateNodeId, link.stateCoord);
+    double fadingSpeed = computeFadingSpeed(link, speed);
 
     // attenuation for the desired signal
     double attenuation = getAttenuation(link); // dB
@@ -682,7 +683,7 @@ std::vector<double> StochasticChannelModel::getRSRP(const RadioLink& link, doubl
                 fadingAttenuation = rayleighFading(link.stateNodeId, i);
 
             else if (fadingType_ == JAKES)
-                fadingAttenuation = jakesFading(link.stateKey, link.stateNodeId, speed, i, link.useUeSideMaps);
+                fadingAttenuation = jakesFading(link.stateKey, link.stateNodeId, fadingSpeed, i, link.useUeSideMaps);
         }
         // add fading contribution to the received power
         double finalRecvPower = recvPower + fadingAttenuation; // (dBm+dB)=dBm
