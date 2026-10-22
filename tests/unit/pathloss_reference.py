@@ -22,6 +22,8 @@ rather than against itself:
     3GPP TR 38.901 v16.1.0, Table 7.4.1-1, Table 7.4.2-1 and section 7.4.3
     3GPP TR 38.811 v15.4.0, Table 6.6.1-1, Tables 6.6.2-1 to 6.6.2-3,
                             Table 6.6.6.2.1-1, eq. 6.6-2, 6.6-3, 6.6-8, 6.6-13
+    Pradhan and Dawadi, Discover Networks 2:24 (2026), eq. 13 (the Doppler
+                            speed of the NTN links)
 
 Nothing here is adjusted to match the model: where a formula and the model
 disagreed, the formula won and the model was corrected.
@@ -470,6 +472,7 @@ def t901_o2i_highloss_mean(fc, dIn):
 #   scint, eq  scintillation loss enabled, terminal within +-20 deg of the
 #           magnetic equator
 #   Az      zenith attenuation of the atmospheric gases [dB]
+#   h0      height of the platform above the terminal [m]
 
 # Section 6.3: "The Earth is approximated as a true sphere with radius of 6371 km"
 T811_EARTH_RADIUS = 6371e3
@@ -526,6 +529,12 @@ T811_SF_CL = {
 # in Toulouse [dB], per reference elevation angle -- the baseline PL_s of
 # system-level simulations above 6 GHz
 T811_TROPOSPHERIC = (1.08, 0.48, 0.30, 0.22, 0.17, 0.13, 0.12, 0.12, 0.12)
+
+# The model's convention for which platforms are spaceborne, i.e. above the
+# ionosphere (the report says only "spaceborne BS above the ionosphere",
+# section 6.8.2): a platform at least this high above the terminal [m]. A HAPS
+# flies at 8-50 km, a LEO satellite at 300 km or more.
+T811_SPACEBORNE_MIN_HEIGHT = 100e3
 
 
 def _t811_table(ntn):
@@ -625,13 +634,14 @@ def t811_atmospheric(elev, Az):
     return Az / math.sin(math.radians(elev))
 
 
-def t811_scintillation(elev, fc, eq, interp):
-    # Section 6.6.6.1: ionospheric, only below 6 GHz, and only within about
-    # +-20 deg of the magnetic equator (PL_s = 0 elsewhere). Eq. 6.6-13,
+def t811_scintillation(elev, fc, eq, interp, h0):
+    # Section 6.6.6.1: ionospheric, only below 6 GHz, only within about +-20 deg
+    # of the magnetic equator (PL_s = 0 elsewhere), and only on a link that
+    # crosses the ionosphere, i.e. to a spaceborne platform. Eq. 6.6-13,
     # A_IS = P_fluc / sqrt(2), with step 2's scaling P_fluc = P_fluc(4 GHz)
     # (f/4)^-1.5 and the baseline P_fluc(4 GHz) = 1.1 dB: 2.2 dB at 2 GHz.
     if fc < 6:
-        return 1.1 * (fc / 4) ** -1.5 / math.sqrt(2) if eq else 0.0
+        return 1.1 * (fc / 4) ** -1.5 / math.sqrt(2) if eq and h0 >= T811_SPACEBORNE_MIN_HEIGHT else 0.0
     # Section 6.6.6.2: tropospheric, only above 6 GHz; table 6.6.6.2.1-1
     if fc > 6:
         return _t811_at(T811_TROPOSPHERIC, elev, interp)
@@ -644,7 +654,7 @@ def t811_pathloss(d2D, dz, fc, ntn, band, los, geo, interp, scint, eq, Az):
     elev, d = _t811_geometry(d2D, dz, geo)
     pl = t811_fspl(d, fc) + t811_cl(elev, ntn, band, los, interp) + t811_atmospheric(elev, Az)
     if scint:
-        pl += t811_scintillation(elev, fc, eq, interp)
+        pl += t811_scintillation(elev, fc, eq, interp, dz)
     return pl
 
 
@@ -656,9 +666,27 @@ def t811_p_los_link(d2D, dz, ntn, geo, interp):
     return t811_p_los(t811_elevation(d2D, dz, geo), ntn, interp)
 
 
+# ============================================== Doppler speed of an NTN link
+# Pradhan and Dawadi, "Evaluation of integrated framework for terrestrial-LEO
+# 5G networks with new radio dual connectivity", Discover Networks 2:24 (2026),
+# section 3.2.5: the Doppler speed of the Jakes fading of a satellite link is
+# the radial relative speed of the satellite and the UE,
+#
+#   v_rad = |(v_sat - v_UE) . r_hat_{UE->sat}|                          (13)
+#
+# with r_hat the unit vector from the UE towards the satellite, used in the
+# Jakes Doppler shift f_D = v_rad fc / c (14). The UE at (ux, uy, uz) with
+# velocity (vux, vuy, vuz), the platform at (bx, by, bz) with (vbx, vby, vbz),
+# all in m and m/s.
+def ntn_radial_speed(ux, uy, uz, bx, by, bz, vux, vuy, vuz, vbx, vby, vbz):
+    rx, ry, rz = bx - ux, by - uy, bz - uz
+    r = math.sqrt(rx * rx + ry * ry + rz * rz)
+    return abs((vbx - vux) * rx + (vby - vuy) * ry + (vbz - vuz) * rz) / r
+
+
 # ================================================================= grading
 FORMULAS = {name: fn for name, fn in sorted(globals().items())
-            if inspect.isfunction(fn) and re.match(r"t\d{3}_", name)}
+            if inspect.isfunction(fn) and re.match(r"(t\d{3}|ntn)_", name)}
 
 
 def parse(line):

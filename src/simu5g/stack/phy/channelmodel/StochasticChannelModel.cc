@@ -752,6 +752,11 @@ std::vector<double> StochasticChannelModel::getSINR_bgUe(LteAirFrame *frame, Use
     }
     speed = computeSpeed(bgUeId, ueCoord);
 
+    // UL because we are computing a feedback. The link is built once, so that
+    // the fading speed hook sees the same link getAttenuation() evaluates
+    RadioLink bgLink = cellularLink(bgUeId, UL, ueCoord, cqiDl);
+    double fadingSpeed = computeFadingSpeed(bgLink, speed);
+
     CellInfo *eNbCell = binder_->getCellInfoByNodeId(eNbId);
     const char *eNbTypeString = eNbCell ? (eNbCell->getEnbType() == MACRO_ENB ? "MACRO" : "MICRO") : "NULL";
 
@@ -765,8 +770,7 @@ std::vector<double> StochasticChannelModel::getSINR_bgUe(LteAirFrame *frame, Use
     //=============== PATH LOSS =================
     // Note that shadowing and fading effects are not applied here and left FFW
 
-    // UL because we are computing a feedback
-    double attenuation = getAttenuation(bgUeId, UL, ueCoord, cqiDl);
+    double attenuation = getAttenuation(bgLink);
 
     //compute recvPower
     recvPower -= attenuation; // (dBm-dB)=dBm
@@ -821,7 +825,7 @@ std::vector<double> StochasticChannelModel::getSINR_bgUe(LteAirFrame *frame, Use
                 fadingAttenuation = rayleighFading(bgUeId, i);
 
             else if (fadingType_ == JAKES)
-                fadingAttenuation = jakesFading(LinkKey(bgUeId), bgUeId, speed, i, cqiDl, true);
+                fadingAttenuation = jakesFading(LinkKey(bgUeId), bgUeId, fadingSpeed, i, cqiDl, true);
         }
         // add fading contribution to the received power
         double finalRecvPower = recvPower + fadingAttenuation; // (dBm+dB)=dBm

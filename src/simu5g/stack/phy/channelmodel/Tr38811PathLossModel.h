@@ -135,13 +135,23 @@ class Tr38811PathLossModel : public PathLossModel
     // Elevation angle and slant range of a terminal-platform link
     struct LinkGeometry
     {
-        double elevation = 0;   // degrees above the terminal's local horizontal plane
-        double slantRange = 0;  // meters
+        double elevation = 0;       // degrees above the terminal's local horizontal plane
+        double slantRange = 0;      // meters
+        double platformHeight = 0;  // h0, the height of the platform above the terminal, meters
     };
 
     // Earth radius of section 6.3: "The Earth is approximated as a true sphere
     // with radius of 6371 km"
     static constexpr double EARTH_RADIUS = 6371.0e3;
+
+    // A platform at least this high above the terminal (meters) is spaceborne,
+    // and its link crosses the ionosphere: the ionospheric scintillation of
+    // section 6.6.6.1 applies to it. An airborne platform (a HAPS, at 8-50 km
+    // according to table 4.1-1, 20 km in the scenarios of section 4.2) flies
+    // below the ionosphere, so its link gets no ionospheric scintillation. The
+    // report draws the line qualitatively ("spaceborne BS above the ionosphere",
+    // section 6.8.2); 100 km separates the two kinds of platform with margin.
+    static constexpr double SPACEBORNE_MIN_HEIGHT = 100.0e3;
 
     /*
      * Set the NTN-specific settings. Can be called before or after
@@ -177,9 +187,10 @@ class Tr38811PathLossModel : public PathLossModel
     // ---- the individual terms, used by the owning channel model ----
 
     /*
-     * Elevation angle and slant range of a link, from the horizontal distance
-     * between the terminal and the platform and the height of the platform
-     * above the terminal (h0), both in meters, according to Config::geometry.
+     * Elevation angle, slant range and platform height of a link, from the
+     * horizontal distance between the terminal and the platform and the height
+     * of the platform above the terminal (h0), both in meters, according to
+     * Config::geometry.
      */
     LinkGeometry computeGeometry(double horizontalDistance, double heightDifference) const;
 
@@ -221,11 +232,14 @@ class Tr38811PathLossModel : public PathLossModel
      * Scintillation loss PL_s in dB; section 6.6.6. Below 6 GHz the
      * ionospheric baseline of section 6.6.6.1.4: A_IS = P_fluc(4 GHz)
      * (fc/4)^-1.5 / sqrt(2) with P_fluc(4 GHz) = 1.1 dB for terminals within
-     * about +-20 degrees of the magnetic equator, 0 dB elsewhere. Above 6 GHz
-     * the tropospheric baseline of section 6.6.6.2.1, table 6.6.6.2.1-1. At
-     * exactly 6 GHz neither applies.
+     * about +-20 degrees of the magnetic equator, 0 dB elsewhere -- and only
+     * for a spaceborne platform, i.e. one at least SPACEBORNE_MIN_HEIGHT above
+     * the terminal (platformHeight, meters), whose link crosses the ionosphere.
+     * Above 6 GHz the tropospheric baseline of section 6.6.6.2.1, table
+     * 6.6.6.2.1-1, which every platform gets, since the troposphere lies below
+     * the lowest HAPS. At exactly 6 GHz neither applies.
      */
-    double scintillationLoss(double elevation) const;
+    double scintillationLoss(double elevation, double platformHeight) const;
 
     /*
      * Every deterministic term of eq. 6.6-1 for a link of the given geometry:

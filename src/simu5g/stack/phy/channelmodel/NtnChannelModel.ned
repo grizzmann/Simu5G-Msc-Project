@@ -27,18 +27,27 @@ package simu5g.stack.phy.channelmodel;
 // clutter loss of tables 6.6.2-1 to 6.6.2-3 (0 dB in LOS), the shadow fading
 // with the sigma of the same tables, the atmospheric absorption of eq. 6.6-8
 // and the scintillation loss of section 6.6.6. The LOS state is drawn from
-// table 6.6.1-1. The building entry loss is not modeled: the report considers
-// satellite terminals outdoor only, and insideBuilding has no effect on NTN
-// links. Every other link is evaluated exactly as ~StochasticChannelModel
-// evaluates it, with the propagation study selected by pathLossType; with no
-// base station above the threshold, the model behaves exactly like its base
-// type with the same pathLossType.
+// table 6.6.1-1, or fixed (ntnLos). The building entry loss is not modeled:
+// the report considers satellite terminals outdoor only, and insideBuilding
+// has no effect on NTN links. Every other link is evaluated exactly as
+// ~StochasticChannelModel evaluates it, with the propagation study selected by
+// pathLossType; with no base station above the threshold, the model behaves
+// exactly like its base type with the same pathLossType.
 //
 // The elevation-dependent table values are taken at the reference elevation
-// angle nearest to the actual one, as the report prescribes. Fading,
-// interference and the reception decision are those of ~StochasticChannelModel.
+// angle nearest to the actual one, as the report prescribes. Interference and
+// the reception decision are those of ~StochasticChannelModel, and so is the
+// fading, but for the Doppler speed of the NTN links (see satelliteDoppler).
 // Channel state (LOS, shadowing, fading) is kept per (UE, platform) pair, so
 // the links of a UE to different platforms are independent.
+//
+// This is the large-scale model the report prescribes for system-level
+// simulations, and nothing else of it: the fast fading is the Rayleigh Jakes
+// process of ~StochasticChannelModel (none of the fading models of section
+// 6.7, no Rician LOS component), and the propagation delay of the link, the
+// Faraday rotation and the time dispersion of section 6.8, the rain and cloud
+// attenuation, and the satellite antenna pattern of section 6.4.1 are not
+// modeled.
 //
 // Use it on both ends of every NTN link: the base-station NIC (channelModelType)
 // and the UE NIC leg on the same carrier (channelModelType, or
@@ -64,7 +73,12 @@ package simu5g.stack.phy.channelmodel;
 //    antennaGainUe;
 //  - satelliteAltitudeThreshold, maxSatelliteSlantDistance, terrestrialMaxDistance,
 //    ntnScenario and satelliteDoppler keep their names, but the two distance
-//    limits are disabled by default and satelliteDoppler is off by default;
+//    limits are disabled by default;
+//  - the LOS state of the NTN links followed dynamicLos/fixedLos (NLOS by
+//    default); it is now ntnLos, drawn from table 6.6.1-1 by default;
+//  - satelliteDoppler takes the velocities from the mobility models;
+//    NRChannelModel_Hybrid differenced the positions it had seen, which gave
+//    zero between two position updates of a node;
 //  - the terrestrial links now use the study selected by pathLossType
 //    (TR 38.901 by default); NRChannelModel_Hybrid used TR 36.873;
 //  - the tables are read at the nearest reference angle and the geometry is
@@ -100,6 +114,14 @@ simple NtnChannelModel extends StochasticChannelModel
         // from 6 GHz up.
         string ntnFrequencyBand @enum("auto","S","Ka") = default("auto");
 
+        // LOS state of the NTN links: "dynamic" draws it from the LOS
+        // probability of table 6.6.1-1 at the elevation of the link (and
+        // re-draws it, see losElevationDecorrelation); "los" and "nlos" fix it
+        // -- e.g. to the LOS operation the report assumes for a UE communicating
+        // via satellite (section 7.1). The dynamicLos and fixedLos of the
+        // terrestrial links do not apply to NTN links.
+        string ntnLos @enum("dynamic","los","nlos") = default("dynamic");
+
         // How the flat playground is mapped onto the report's spherical Earth
         // (radius 6371 km, section 6.3) to obtain the elevation angle and the
         // slant range of a link:
@@ -109,7 +131,9 @@ simple NtnChannelModel extends StochasticChannelModel
         //    from that geometry, and the slant range from eq. 6.6-3.
         //  - "flat": the playground is taken literally; the elevation is
         //    atan(height difference / horizontal distance) and the slant range
-        //    is the distance between the two positions.
+        //    is the distance between the two positions. A flat playground has
+        //    no horizon: the elevation stays positive however far the platform
+        //    is, where the sphere puts it below the horizon.
         //  - "flatElevationSphericalRange": the flat elevation, then eq. 6.6-3.
         //    Consistent with neither model except at zenith; this is what
         //    Simu5G 1.3.0's NRChannelModel_Hybrid did, kept to reproduce it.
@@ -122,8 +146,10 @@ simple NtnChannelModel extends StochasticChannelModel
         bool interpolateElevationTables = default(false);
 
         // Apply the baseline scintillation loss PL_s of section 6.6.6:
-        // ionospheric below 6 GHz (see equatorialIonosphericScintillation),
-        // tropospheric above 6 GHz (table 6.6.6.2.1-1, up to 1.08 dB at 10 deg)
+        // ionospheric below 6 GHz (see equatorialIonosphericScintillation; only
+        // for a platform at least 100 km above the terminal, since a HAPS flies
+        // below the ionosphere), tropospheric above 6 GHz (table 6.6.6.2.1-1,
+        // up to 1.08 dB at 10 deg)
         bool scintillationLoss = default(true);
 
         // Whether the UEs are within about +-20 deg of the magnetic equator,
@@ -135,7 +161,10 @@ simple NtnChannelModel extends StochasticChannelModel
         // Zenith attenuation A_zenith(fc) of the atmospheric gases, for
         // PL_g = A_zenith / sin(elevation) (eq. 6.6-8). TR 38.811 refers to
         // Figure 6 of ITU-R P.676 for its value; it is negligible below 10 GHz
-        // and mandatory to consider in the Ka band (table 6.10.1-1). 0 dB
+        // and mandatory to consider in the Ka band (table 6.10.1-1), where the
+        // model warns at startup if it is left at 0 dB. For the reference
+        // atmosphere of ITU-R P.676 (mean annual global, sea level) it is about
+        // 0.26 dB at 20 GHz and 0.24 dB at 30 GHz (0.04 dB at 2 GHz). 0 dB
         // disables the term.
         double zenithAtmosphericAttenuation @unit(dB) = default(0dB);
 
@@ -163,14 +192,22 @@ simple NtnChannelModel extends StochasticChannelModel
         // "flatElevationSphericalRange", 25.0 km with "flat").
         double maxSatelliteSlantDistance @unit(m) = default(-1m);
 
-        // Use the relative radial speed of the platform and the UE as the
-        // Doppler speed of the Jakes fading of NTN links, instead of the UE
-        // speed. NOT part of TR 38.811: the Doppler of the platform's motion is
-        // common to all paths, since the paths leave the platform with no
-        // angular spread (section 6.8.1 and table note 8 of section 6.7.2), so
-        // it shifts the carrier but does not change the fading power. Offered
-        // only to reproduce Simu5G 1.3.0, whose option of the same name did this.
-        bool satelliteDoppler = default(false);
+        // Doppler speed of the Jakes fading of the NTN links. true: the
+        // relative radial speed of the platform and the UE, |(v_platform -
+        // v_UE) . u| with u the unit vector from the UE to the platform,
+        // computed from the velocities the two mobility models report, so the
+        // Doppler shift f_D = v fc / c of the fading is the Doppler shift of
+        // the platform's motion as the UE sees it (a LEO at 600 km, 7.5 km/s,
+        // seen at 10 deg: about 6.7 km/s and 45 kHz at 2 GHz, against 200 Hz
+        // for a UE at 30 m/s -- the fading of successive TTIs is then
+        // uncorrelated). This is what Simu5G 1.3.0's option of the same name
+        // did. false: the UE speed, as for a terrestrial link, which is the
+        // reading of TR 38.811: there a Jakes spectrum describes the UE
+        // mobility only (section 6.7.1), and the Doppler of the platform's
+        // motion, common to all paths since they leave the platform with no
+        // angular spread (table note 8 of section 6.7.2), is a shift of the
+        // carrier to be compensated rather than a spread of the fading.
+        bool satelliteDoppler = default(true);
 
         //
         // Terrestrial links
