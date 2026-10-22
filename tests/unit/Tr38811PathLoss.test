@@ -15,8 +15,9 @@ v15.4.0:
   reference angles, between them, at the halfway points (which take the higher
   reference angle) and outside the table range -- with the nearest-angle rule
   of the report, and with the linear interpolation of Simu5G 1.3.0;
-- the scintillation loss of section 6.6.6 (ionospheric below 6 GHz,
-  tropospheric above) and the atmospheric absorption of eq. 6.6-8;
+- the scintillation loss of section 6.6.6 (ionospheric below 6 GHz, and only
+  for a spaceborne platform; tropospheric above) and the atmospheric
+  absorption of eq. 6.6-8;
 - the complete deterministic path loss FSPL + CL + PL_g + PL_s through both the
   PathLossModel interface and pathLoss().
 
@@ -141,15 +142,17 @@ setUp(m, this, 2.0, config(M::DENSE_URBAN, M::KA_BAND, false));
 probe.record("t811_cl", { { "elev", 30 }, { "ntn", 0 }, { "band", 1 }, { "los", 0 }, { "interp", 0 } }, m.clutterLoss(30, false));
 
 // ---- section 6.6.6: scintillation loss -------------------------------
+// for a HAPS at 20 km, below the ionosphere, and a LEO at 600 km
 for (bool interpolate : { false, true }) {
     for (bool equatorial : { false, true }) {
         for (double fc : { 0.8, 2.0, 3.5, 6.0, 12.0, 20.0, 30.0 }) {
             cfg = config(M::URBAN, M::AUTO_BAND, interpolate);
             cfg.equatorialIonosphericScintillation = equatorial;
             setUp(m, this, fc, cfg);
-            for (double elev : { 10.0, 12.0, 15.0, 33.0, 55.0, 75.0, 90.0 })
-                probe.record("t811_scintillation", { { "elev", elev }, { "fc", fc }, { "eq", static_cast<double>(equatorial) },
-                        { "interp", static_cast<double>(interpolate) } }, m.scintillationLoss(elev));
+            for (double h0 : { 20e3, 600e3 })
+                for (double elev : { 10.0, 12.0, 15.0, 33.0, 55.0, 75.0, 90.0 })
+                    probe.record("t811_scintillation", { { "elev", elev }, { "fc", fc }, { "eq", static_cast<double>(equatorial) },
+                            { "interp", static_cast<double>(interpolate) }, { "h0", h0 } }, m.scintillationLoss(elev, h0));
         }
     }
 }
@@ -199,12 +202,14 @@ for (const PathLossCase& c : pathLossCases) {
             // takes the distance pair and derives the height difference from it
             probe.record("t811_pathloss", args, m.pathLoss(m.computeGeometry(d2D, dz), los));
             probe.record("t811_pathloss", args, m.computePathLoss(std::hypot(d2D, dz), d2D, los));
+            probe.record("t811_sigma_link", { { "d2D", d2D }, { "dz", dz }, { "ntn", static_cast<double>(c.scenario) },
+                    { "band", bandCode(m) }, { "los", static_cast<double>(los) }, { "geo", geoCode(cfg) },
+                    { "interp", static_cast<double>(c.interpolate) } },
+                    m.getShadowingStdDev(std::hypot(d2D, dz), d2D, los));
         }
-        std::initializer_list<std::pair<const char *, double>> linkArgs = {
-            { "d2D", d2D }, { "dz", dz }, { "ntn", static_cast<double>(c.scenario) }, { "band", bandCode(m) },
-            { "los", 0 }, { "geo", geoCode(cfg) }, { "interp", static_cast<double>(c.interpolate) } };
-        probe.record("t811_sigma_link", linkArgs, m.getShadowingStdDev(std::hypot(d2D, dz), d2D, false));
-        probe.record("t811_p_los_link", linkArgs, m.computeLosProbability(std::hypot(d2D, dz), d2D));
+        probe.record("t811_p_los_link", { { "d2D", d2D }, { "dz", dz }, { "ntn", static_cast<double>(c.scenario) },
+                { "geo", geoCode(cfg) }, { "interp", static_cast<double>(c.interpolate) } },
+                m.computeLosProbability(std::hypot(d2D, dz), d2D));
     }
 }
 
@@ -216,7 +221,7 @@ cfg = M::Config();
 cfg.scintillationLoss = false;
 cfg.equatorialIonosphericScintillation = true;
 setUp(m, this, 2.0, cfg);
-probe.expectValue("scintillation loss disabled", m.scintillationLoss(30), 0.0);
+probe.expectValue("scintillation loss disabled", m.scintillationLoss(30, 600e3), 0.0);
 
 cfg = M::Config();
 cfg.zenithAttenuation = 0.3;
@@ -228,7 +233,7 @@ probe.summary();
 %postrun-command: ../../pathloss_reference.py --grade test.out >verdict.txt
 
 %contains: verdict.txt
-graded=2270 failures=0
+graded=2516 failures=0
 
 %not-contains: verdict.txt
 FAILED

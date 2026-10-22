@@ -134,6 +134,7 @@ Tr38811PathLossModel::LinkGeometry Tr38811PathLossModel::computeGeometry(double 
 {
     LinkGeometry geometry;
     const double h0 = heightDifference;
+    geometry.platformHeight = h0;
 
     switch (config_.geometry) {
         case SPHERICAL: {
@@ -211,16 +212,17 @@ double Tr38811PathLossModel::atmosphericLoss(double elevation) const
     return config_.zenithAttenuation / std::sin(deg2rad(elevation));
 }
 
-double Tr38811PathLossModel::scintillationLoss(double elevation) const
+double Tr38811PathLossModel::scintillationLoss(double elevation, double platformHeight) const
 {
     if (!config_.scintillationLoss)
         return 0.0;
 
     // "Ionosphere propagation shall only be considered for frequencies below
     // 6 GHz"; the model is valid only within about +-20 degrees of the magnetic
-    // equator, and PL_s = 0 is applied at every other latitude.
+    // equator, and PL_s = 0 is applied at every other latitude. Only the link
+    // to a spaceborne platform crosses the ionosphere (see SPACEBORNE_MIN_HEIGHT).
     if (carrierFrequencyGHz_ < 6.0) {
-        if (!config_.equatorialIonosphericScintillation)
+        if (!config_.equatorialIonosphericScintillation || platformHeight < SPACEBORNE_MIN_HEIGHT)
             return 0.0;
         // eq. 6.6-13 with the frequency scaling of step 2: A_IS = P_fluc / sqrt(2),
         // P_fluc = P_fluc(4 GHz) (fc/4)^-1.5 -- 2.2 dB at 2 GHz
@@ -240,7 +242,7 @@ double Tr38811PathLossModel::pathLoss(const LinkGeometry& geometry, bool los) co
     return freeSpacePathLoss(geometry.slantRange)
            + clutterLoss(geometry.elevation, los)
            + atmosphericLoss(geometry.elevation)
-           + scintillationLoss(geometry.elevation);
+           + scintillationLoss(geometry.elevation, geometry.platformHeight);
 }
 
 Tr38811PathLossModel::LinkGeometry Tr38811PathLossModel::geometryFromDistances(double d3D, double d2D) const

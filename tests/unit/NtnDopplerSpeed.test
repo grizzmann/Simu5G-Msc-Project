@@ -1,0 +1,72 @@
+%description:
+
+Doppler speed of the Jakes fading of an NTN link with satelliteDoppler --
+NtnChannelModel::radialSpeed(), the relative radial speed of the platform and
+the UE -- checked against eq. 13 of Pradhan and Dawadi, Discover Networks 2:24
+(2026), section 3.2.5, which the reference script transcribes as
+ntn_radial_speed.
+
+The cases are taken along the LEO pass of simulations/ntn (config LeoPass: a
+satellite at 600 km flying at 7.5 km/s along x, a UE driving at 30 m/s along
+x): the satellite approaching (t = 0 and 1 s), nearly overhead (t = 10 s) and
+receding (t = 20 s), the same approach with a static UE and with both
+velocities reversed, a satellite flying across the line of sight, a satellite
+moving along y, a hovering HAPS seen from a moving UE, and two static nodes.
+
+%includes:
+#include "PathLossTestUtil.h"
+#include "simu5g/stack/phy/channelmodel/NtnChannelModel.h"
+
+%global:
+using namespace simu5g;
+using namespace simu5g::unittest;
+using inet::Coord;
+
+struct SpeedCase
+{
+    Coord ue, bs, ueVelocity, bsVelocity;
+};
+
+%activity:
+CaseRecorder probe(this, 1e-6);
+
+const Coord satVelocity(7500, 0, 0);
+const Coord ueVelocity(30, 0, 0);
+const SpeedCase cases[] = {
+    { Coord(1000, 0, 1.5), Coord(-75e3, 5e3, 600e3), ueVelocity, satVelocity },        // t = 0, approaching
+    { Coord(1030, 0, 1.5), Coord(-67.5e3, 5e3, 600e3), ueVelocity, satVelocity },      // t = 1 s
+    { Coord(1300, 0, 1.5), Coord(0, 5e3, 600e3), ueVelocity, satVelocity },            // t = 10 s, nearly overhead
+    { Coord(1600, 0, 1.5), Coord(75e3, 5e3, 600e3), ueVelocity, satVelocity },         // t = 20 s, receding
+    { Coord(1000, 0, 1.5), Coord(-75e3, 5e3, 600e3), Coord::ZERO, satVelocity },       // static UE
+    { Coord(1000, 0, 1.5), Coord(-75e3, 5e3, 600e3), -ueVelocity, -satVelocity },      // both reversed: receding
+    { Coord(1000, 0, 1.5), Coord(1000, 0, 600e3), Coord::ZERO, satVelocity },          // overhead, across the line of sight
+    { Coord(1000, 0, 1.5), Coord(-75e3, 5e3, 600e3), ueVelocity, Coord(0, 7500, 0) },  // satellite moving along y
+    { Coord(0, 0, 1.5), Coord(10e3, 0, 20e3), ueVelocity, Coord::ZERO },               // hovering HAPS, UE driving away
+    { Coord(0, 0, 1.5), Coord(10e3, 0, 20e3), Coord::ZERO, Coord::ZERO },              // nothing moves
+};
+for (const SpeedCase& c : cases)
+    probe.record("ntn_radial_speed", {
+            { "ux", c.ue.x }, { "uy", c.ue.y }, { "uz", c.ue.z },
+            { "bx", c.bs.x }, { "by", c.bs.y }, { "bz", c.bs.z },
+            { "vux", c.ueVelocity.x }, { "vuy", c.ueVelocity.y }, { "vuz", c.ueVelocity.z },
+            { "vbx", c.bsVelocity.x }, { "vby", c.bsVelocity.y }, { "vbz", c.bsVelocity.z } },
+            NtnChannelModel::radialSpeed(c.ue, c.bs, c.ueVelocity, c.bsVelocity));
+
+// a convention of the model: no line of sight between coincident positions
+probe.expectValue("coincident positions", NtnChannelModel::radialSpeed(Coord(1, 2, 3), Coord(1, 2, 3), ueVelocity, satVelocity), 0.0);
+
+probe.summary();
+
+%postrun-command: ../../pathloss_reference.py --grade test.out >verdict.txt
+
+%contains: verdict.txt
+graded=10 failures=0
+
+%not-contains: verdict.txt
+FAILED
+
+%contains: stdout
+modelchecks=1 modelfailures=0
+
+%not-contains: stdout
+FAILED

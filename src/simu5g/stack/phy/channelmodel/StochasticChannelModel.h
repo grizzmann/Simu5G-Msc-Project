@@ -364,8 +364,9 @@ class StochasticChannelModel : public ChannelModelBase
     virtual double jakesFading(const LinkKey& key, MacNodeId ownerId, double speed, unsigned int band, bool cqiDl, bool isBgUe = false);
 
     /*
-     * The speed whose Doppler drives the Jakes fading of a link in getRSRP():
-     * the UE speed, unless a subclass substitutes another (see NtnChannelModel).
+     * The speed whose Doppler drives the Jakes fading of a link in getRSRP()
+     * and getSINR_bgUe(): the UE speed, unless a subclass substitutes another
+     * (see NtnChannelModel).
      *
      * @param link the link being evaluated
      * @param ueSpeed speed of the UE end of the link, from computeSpeed()
