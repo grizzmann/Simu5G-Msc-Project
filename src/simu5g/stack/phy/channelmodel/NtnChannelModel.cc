@@ -241,8 +241,9 @@ void NtnChannelModel::checkPlatform(MacNodeId bsId)
 
 void NtnChannelModel::checkUe(MacNodeId ueId)
 {
-    // The initial cell selection of a UE evaluates the beacons it hears before
-    // it has a node id (NODEID_NONE); it is this very instance that evaluates
+    // The initial cell selection (PhyUe::findCandidateEnb()) measures the
+    // beacons with a control info that has no destination id, so the link has
+    // no UE id (NODEID_NONE); it is the UE's own channel model that evaluates
     // them, so there is nothing to check. Background UEs have no channel model.
     if (ueId == NODEID_NONE || num(ueId) >= BGUE_MIN_ID || !checkedUes_.insert(ueId).second)
         return;
@@ -395,7 +396,7 @@ double NtnChannelModel::computeFadingSpeed(const RadioLink& link, double ueSpeed
     Coord ueCoord, bsCoord;
     getEndpoints(link, ueCoord, bsCoord);
     const double speed = radialSpeed(ueCoord, bsCoord,
-            getNodeVelocity(link.stateNodeId), getNodeVelocity(resolveBaseStationId(link)));
+            getNodeVelocity(link.stateNodeId), getNodeVelocity(resolveBaseStationId(link)), *ntnPathLoss_);
     EV << "NtnChannelModel::computeFadingSpeed - " << link.stateKey << ": UE speed " << ueSpeed
        << " m/s, relative radial speed " << speed << " m/s" << endl;
     return speed;
@@ -409,6 +410,31 @@ double NtnChannelModel::radialSpeed(const Coord& ueCoord, const Coord& bsCoord, 
         return 0.0;
     // the relative velocity projected onto the unit vector of the line of sight
     return std::fabs((bsVelocity - ueVelocity) * (lineOfSight / distance));
+}
+
+double NtnChannelModel::radialSpeed(const Coord& ueCoord, const Coord& bsCoord,
+        const Coord& ueVelocity, const Coord& bsVelocity, const Tr38811PathLossModel& pathLossModel)
+{
+    // "flat" and "flatElevationSphericalRange" take the elevation from the
+    // playground positions as they are, and so the Doppler speed: the paper's
+    // eq. 13 on the playground vectors, which is what Simu5G 1.3.0 computed.
+    // The slant range of flatElevationSphericalRange is eq. 6.6-3 evaluated at
+    // the flat elevation, not the distance between two moving points, so its
+    // rate of change is not a radial speed: it would be 9% short of eq. 13 at
+    // zenith and 80% short at 10 deg.
+    if (pathLossModel.getConfig().geometry != Tr38811PathLossModel::SPHERICAL)
+        return radialSpeed(ueCoord, bsCoord, ueVelocity, bsVelocity);
+
+    // "spherical": eq. 13 on the points the playground positions map to on
+    // the sphere, i.e. the rate of change of the spherical slant range
+    const Coord displacement = bsCoord - ueCoord;
+    const Coord relativeVelocity = bsVelocity - ueVelocity;
+    const double horizontalDistance = std::hypot(displacement.x, displacement.y);
+    const double horizontalDistanceRate = horizontalDistance > 0.0
+            ? (displacement.x * relativeVelocity.x + displacement.y * relativeVelocity.y) / horizontalDistance
+            : 0.0;
+    return std::fabs(pathLossModel.slantRangeRate(horizontalDistance, displacement.z,
+            horizontalDistanceRate, relativeVelocity.z));
 }
 
 Coord NtnChannelModel::getNodeVelocity(MacNodeId nodeId)

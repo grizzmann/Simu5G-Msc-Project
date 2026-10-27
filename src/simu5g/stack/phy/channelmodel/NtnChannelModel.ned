@@ -41,13 +41,15 @@ package simu5g.stack.phy.channelmodel;
 // Channel state (LOS, shadowing, fading) is kept per (UE, platform) pair, so
 // the links of a UE to different platforms are independent.
 //
-// This is the large-scale model the report prescribes for system-level
-// simulations, and nothing else of it: the fast fading is the Rayleigh Jakes
-// process of ~StochasticChannelModel (none of the fading models of section
-// 6.7, no Rician LOS component), and the propagation delay of the link, the
-// Faraday rotation and the time dispersion of section 6.8, the rain and cloud
-// attenuation, and the satellite antenna pattern of section 6.4.1 are not
-// modeled.
+// This is the large-scale model of section 6.6, and nothing else of the
+// report: the fast fading is the Rayleigh Jakes process of
+// ~StochasticChannelModel (none of the fading models of section 6.7, no
+// Rician LOS component), and the additional components of section 6.8 (the
+// time-varying Doppler phase of 6.8.1 and the Faraday rotation of 6.8.2), the
+// propagation delay of the link, the rain and cloud attenuation and the
+// satellite antenna pattern of section 6.4.1 are not modeled. The motion of a
+// platform enters the fading only through the Doppler speed of the Jakes
+// process (see satelliteDoppler).
 //
 // Use it on both ends of every NTN link: the base-station NIC (channelModelType)
 // and the UE NIC leg on the same carrier (channelModelType, or
@@ -83,7 +85,11 @@ package simu5g.stack.phy.channelmodel;
 //    (TR 38.901 by default); NRChannelModel_Hybrid used TR 36.873;
 //  - the tables are read at the nearest reference angle and the geometry is
 //    spherical; interpolateElevationTables = true and
-//    ntnGeometry = "flatElevationSphericalRange" reproduce 1.3.0;
+//    ntnGeometry = "flatElevationSphericalRange" reproduce 1.3.0, both the
+//    path loss and the Doppler speed of satelliteDoppler (eq. 13 on the
+//    playground vectors). With the default spherical geometry the Doppler
+//    speed is eq. 13 on the sphere instead, up to 9.4% above 1.3.0's for the
+//    same mobility configuration;
 //  - the minimum elevation, fixed at 10 degrees in 1.3.0, is minElevationAngle.
 //
 simple NtnChannelModel extends StochasticChannelModel
@@ -137,6 +143,8 @@ simple NtnChannelModel extends StochasticChannelModel
         //  - "flatElevationSphericalRange": the flat elevation, then eq. 6.6-3.
         //    Consistent with neither model except at zenith; this is what
         //    Simu5G 1.3.0's NRChannelModel_Hybrid did, kept to reproduce it.
+        // The geometry also decides how the Doppler speed of satelliteDoppler
+        // is evaluated; see there.
         string ntnGeometry @enum("spherical","flat","flatElevationSphericalRange") = default("spherical");
 
         // TR 38.811 takes the table values at the reference elevation angle
@@ -193,15 +201,26 @@ simple NtnChannelModel extends StochasticChannelModel
         double maxSatelliteSlantDistance @unit(m) = default(-1m);
 
         // Doppler speed of the Jakes fading of the NTN links. true: the
-        // relative radial speed of the platform and the UE, |(v_platform -
-        // v_UE) . u| with u the unit vector from the UE to the platform,
-        // computed from the velocities the two mobility models report, so the
-        // Doppler shift f_D = v fc / c of the fading is the Doppler shift of
-        // the platform's motion as the UE sees it (a LEO at 600 km, 7.5 km/s,
-        // seen at 10 deg: about 6.7 km/s and 45 kHz at 2 GHz, against 200 Hz
-        // for a UE at 30 m/s -- the fading of successive TTIs is then
-        // uncorrelated). This is what Simu5G 1.3.0's option of the same name
-        // did. false: the UE speed, as for a terrestrial link, which is the
+        // relative radial speed of the platform and the UE, eq. 13 of Pradhan
+        // and Dawadi, Discover Networks 2:24 (2026), |(v_platform - v_UE) . u|
+        // with u the unit vector from the UE to the platform, from the
+        // velocities the two mobility models report; the fading then uses the
+        // Doppler shift f_D = v fc / c (eq. 14). How it is evaluated depends
+        // on ntnGeometry:
+        //  - "flat" and "flatElevationSphericalRange": on the playground
+        //    positions and velocities, as Simu5G 1.3.0 did.
+        //  - "spherical": on the points the playground positions map to on the
+        //    sphere, which makes it the rate of change of the spherical slant
+        //    range. A horizontal mobility speed is then the speed of the
+        //    sub-platform point along the Earth's surface, and the platform
+        //    itself moves (6371 km + altitude) / 6371 km times faster: a
+        //    7.5 km/s playground speed at 600 km is an 8.2 km/s orbit, and the
+        //    Doppler speed is up to 9.4% above eq. 13 on the playground
+        //    vectors. To model a given orbital speed, configure it times
+        //    6371 km / (6371 km + altitude) -- 6.85 km/s for 7.5 km/s at
+        //    600 km -- which for a pass over the UE gives the satellite Doppler
+        //    of TR 38.811 section 6.7.1.
+        // false: the UE speed, as for a terrestrial link, which is the
         // reading of TR 38.811: there a Jakes spectrum describes the UE
         // mobility only (section 6.7.1), and the Doppler of the platform's
         // motion, common to all paths since they leave the platform with no

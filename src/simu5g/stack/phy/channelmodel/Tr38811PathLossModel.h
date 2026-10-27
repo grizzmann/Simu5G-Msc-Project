@@ -146,9 +146,10 @@ class Tr38811PathLossModel : public PathLossModel
 
     // A platform at least this high above the terminal (meters) is spaceborne,
     // and its link crosses the ionosphere: the ionospheric scintillation of
-    // section 6.6.6.1 applies to it. An airborne platform (a HAPS, at 8-50 km
-    // according to table 4.1-1, 20 km in the scenarios of section 4.2) flies
-    // below the ionosphere, so its link gets no ionospheric scintillation. The
+    // section 6.6.6.1 applies to it. An airborne platform (8 to 50 km
+    // according to table 4.5-1 and section 5.3.3; up to 20 km in deployment D5
+    // of table 5.3.5-1) flies below the ionosphere, so its link gets no
+    // ionospheric scintillation. The
     // report draws the line qualitatively ("spaceborne BS above the ionosphere",
     // section 6.8.2); 100 km separates the two kinds of platform with margin.
     static constexpr double SPACEBORNE_MIN_HEIGHT = 100.0e3;
@@ -193,6 +194,16 @@ class Tr38811PathLossModel : public PathLossModel
      * Config::geometry.
      */
     LinkGeometry computeGeometry(double horizontalDistance, double heightDifference) const;
+
+    /*
+     * Signed time derivative of computeGeometry(...).slantRange, in m/s, for
+     * every geometry. The distance and height are in meters; their rates are in
+     * m/s in the same playground coordinates. Positive means the link is
+     * lengthening. NtnChannelModel uses it as the Doppler speed of the
+     * SPHERICAL geometry only (see NtnChannelModel::radialSpeed()).
+     */
+    double slantRangeRate(double horizontalDistance, double heightDifference,
+            double horizontalDistanceRate, double heightDifferenceRate) const;
 
     /*
      * Slant range in meters between a ground terminal and a platform at

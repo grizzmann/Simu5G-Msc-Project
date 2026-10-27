@@ -78,14 +78,19 @@ using namespace omnetpp;
  *
  * Doppler. With satelliteDoppler, the speed whose Doppler shift f_D = v fc / c
  * drives the Jakes fading of an NTN link is the relative radial speed of the
- * platform and the UE, |(v_platform - v_UE) . u| with u the unit vector from
- * the UE to the platform (radialSpeed()), i.e. the Doppler shift of the
- * platform's motion as the UE sees it. The velocities are the ones the
- * mobility models of the two nodes report (receiveSignal()); the UE speed of
- * the terrestrial links keeps coming from the position history of the base
- * model. It is applied to every path the fading is evaluated on -- RSRP, SINR
- * and the background-UE SINR of StochasticChannelModel::getSINR_bgUe(), where
- * the background UE has no mobility model and so a zero velocity.
+ * platform and the UE, eq. 13 of Pradhan and Dawadi, Discover Networks 2:24
+ * (2026): |(v_platform - v_UE) . u|, with u the unit vector from the UE to the
+ * platform (radialSpeed()). With ntnGeometry "flat" and
+ * "flatElevationSphericalRange" it is evaluated on the playground positions
+ * and velocities, as Simu5G 1.3.0 did; with "spherical", on the points the
+ * playground maps them to on the sphere, which makes it the rate of change of
+ * the spherical slant range. The velocities are the ones the mobility models
+ * of the two nodes report (receiveSignal()); the UE speed of the terrestrial
+ * links keeps coming from the position history of the base model. It is
+ * applied to every path the fading is evaluated on -- RSRP, SINR and the
+ * background-UE SINR of StochasticChannelModel::getSINR_bgUe(). The mobility
+ * of a background UE is not followed (receiveSignal() only follows nodes with
+ * a cellularNic), so its velocity counts as zero.
  *
  * Both ends of an NTN link must use this channel model on that carrier: the
  * downlink CQI computed at the platform reads the shadowing the UE holds for
@@ -169,9 +174,10 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
     const Tr38811PathLossModel *getNtnPathLossModel() const { return ntnPathLoss_; }
 
     /*
-     * Relative radial speed of the two ends of a link, in m/s: the magnitude of
-     * the component of the velocity of the platform relative to the UE along
-     * the line of sight,
+     * Relative radial speed of the two ends of a link in the playground, in
+     * m/s: the magnitude of the component of the velocity of the platform
+     * relative to the UE along the line of sight, eq. 13 of Pradhan and Dawadi,
+     * Discover Networks 2:24 (2026),
      *
      *   v = |(bsVelocity - ueVelocity) . (bsCoord - ueCoord)| / |bsCoord - ueCoord|
      *
@@ -181,6 +187,27 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
      */
     static double radialSpeed(const inet::Coord& ueCoord, const inet::Coord& bsCoord,
             const inet::Coord& ueVelocity, const inet::Coord& bsVelocity);
+
+    /*
+     * The Doppler speed of an NTN link, in m/s, for the geometry the
+     * propagation model is configured with (Config::geometry), from playground
+     * positions and velocities:
+     *  - FLAT and FLAT_ELEVATION_SPHERICAL_RANGE: eq. 13 on the playground
+     *    vectors, i.e. radialSpeed() above, which is what Simu5G 1.3.0
+     *    computed. The slant range of FLAT_ELEVATION_SPHERICAL_RANGE is not the
+     *    distance between two moving points, so its rate of change is not used.
+     *  - SPHERICAL: eq. 13 on the points the playground positions map to on
+     *    the sphere, i.e. the magnitude of the rate of change of the spherical
+     *    slant range (Tr38811PathLossModel::slantRangeRate()). A horizontal
+     *    playground velocity is then the velocity of the sub-platform point on
+     *    the Earth's surface, and the platform itself moves (R_E + h0) / R_E
+     *    times faster: a 7.5 km/s playground speed at 600 km altitude is an
+     *    8.2 km/s orbit, and the result is up to 9.4% above eq. 13 on the
+     *    playground vectors (the excess is largest near zenith).
+     */
+    static double radialSpeed(const inet::Coord& ueCoord, const inet::Coord& bsCoord,
+            const inet::Coord& ueVelocity, const inet::Coord& bsVelocity,
+            const Tr38811PathLossModel& pathLossModel);
 
   protected:
     /*
@@ -242,8 +269,9 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
     /*
      * Checks, the first time a link of a UE to an NTN platform is evaluated,
      * that the channel model of the UE on this carrier is an NtnChannelModel.
-     * Background UEs have no channel model, and a UE selecting its initial
-     * cell has no node id yet; neither is checked.
+     * Background UEs have no channel model, and the beacon measurements of the
+     * initial cell selection (PhyUe::findCandidateEnb()) carry no UE id;
+     * neither is checked.
      */
     void checkUe(MacNodeId ueId);
 
