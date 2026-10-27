@@ -25,6 +25,12 @@ rather than against itself:
     Pradhan and Dawadi, Discover Networks 2:24 (2026), eq. 13 (the Doppler
                             speed of the NTN links)
 
+The Doppler speed the channel model uses depends on its geometry option:
+eq. 13 on the playground vectors for the flat geometries (as Simu5G 1.3.0
+computed it), eq. 13 on the points mapped onto the sphere for the spherical
+one -- which this script obtains as the numerical time derivative of its own
+spherical slant range, sharing no formula with the model.
+
 Nothing here is adjusted to match the model: where a formula and the model
 disagreed, the formula won and the model was corrected.
 
@@ -532,8 +538,9 @@ T811_TROPOSPHERIC = (1.08, 0.48, 0.30, 0.22, 0.17, 0.13, 0.12, 0.12, 0.12)
 
 # The model's convention for which platforms are spaceborne, i.e. above the
 # ionosphere (the report says only "spaceborne BS above the ionosphere",
-# section 6.8.2): a platform at least this high above the terminal [m]. A HAPS
-# flies at 8-50 km, a LEO satellite at 300 km or more.
+# section 6.8.2): a platform at least this high above the terminal [m]. An
+# airborne platform flies at 8-50 km, a LEO satellite at 600-1500 km (table
+# 4.5-1).
 T811_SPACEBORNE_MIN_HEIGHT = 100e3
 
 
@@ -684,6 +691,37 @@ def ntn_radial_speed(ux, uy, uz, bx, by, bz, vux, vuy, vuz, vbx, vby, vbz):
     return abs((vbx - vux) * rx + (vby - vuy) * ry + (vbz - vuz) * rz) / r
 
 
+def ntn_geometry_radial_speed(ux, uy, uz, bx, by, bz, vux, vuy, vuz, vbx, vby, vbz, geo):
+    """The Doppler speed of the channel model for geometry option geo.
+
+    geo 1 (flat) and geo 2 (flat elevation with the eq. 6.6-3 range, the
+    geometry of Simu5G 1.3.0): eq. 13 on the playground vectors, as 1.3.0
+    computed it. The eq. 6.6-3 range of geo 2 is not the distance between two
+    moving points, so its rate of change is not a radial speed.
+
+    geo 0 (spherical): eq. 13 on the points the playground positions map to on
+    the sphere, i.e. the magnitude of the rate of change of the distance
+    between them. Both endpoints are moved along their playground velocities
+    and the distance is differentiated numerically; _t811_geometry obtains it
+    from an Earth-centred vector, so no range-rate formula is shared with the
+    model.
+    """
+    if (ux, uy, uz) == (bx, by, bz):
+        return 0.0  # the model's convention for an undefined line of sight
+    if int(geo) != 0:
+        return ntn_radial_speed(ux, uy, uz, bx, by, bz, vux, vuy, vuz, vbx, vby, vbz)
+
+    def distance_at(time):
+        dx = (bx + vbx * time) - (ux + vux * time)
+        dy = (by + vby * time) - (uy + vuy * time)
+        dz = (bz + vbz * time) - (uz + vuz * time)
+        return _t811_geometry(math.hypot(dx, dy), dz, geo)[1]
+
+    dt = 0.01
+    return abs((distance_at(-2 * dt) - 8 * distance_at(-dt)
+                + 8 * distance_at(dt) - distance_at(2 * dt)) / (12 * dt))
+
+
 # ================================================================= grading
 FORMULAS = {name: fn for name, fn in sorted(globals().items())
             if inspect.isfunction(fn) and re.match(r"(t\d{3}|ntn)_", name)}
@@ -731,7 +769,7 @@ def grade(filename):
                 continue
             actual = record['actual']
             diff = abs(actual - expected)
-            if diff > record['tol']:
+            if not math.isfinite(actual) or not math.isfinite(expected) or diff > record['tol']:
                 failures += 1
                 print(f"FAILED: {call}: actual={actual:.9f} expected={expected:.9f} "
                       f"diff={diff:.9f} tol={record['tol']:g}")

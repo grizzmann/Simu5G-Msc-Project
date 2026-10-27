@@ -168,6 +168,43 @@ Tr38811PathLossModel::LinkGeometry Tr38811PathLossModel::computeGeometry(double 
     return geometry;
 }
 
+double Tr38811PathLossModel::slantRangeRate(double horizontalDistance, double heightDifference,
+        double horizontalDistanceRate, double heightDifferenceRate) const
+{
+    const LinkGeometry geometry = computeGeometry(horizontalDistance, heightDifference);
+    const double distance = geometry.slantRange;
+    if (distance <= 0.0)
+        return 0.0;
+
+    const double h = heightDifference;
+    switch (config_.geometry) {
+        case SPHERICAL: {
+            // d^2 = h^2 + 4 R (R + h) sin^2(s / (2 R)), with s the
+            // playground distance mapped to the sub-platform surface arc.
+            const double gamma = horizontalDistance / EARTH_RADIUS;
+            const double sinHalfGamma = std::sin(gamma / 2.0);
+            return ((EARTH_RADIUS + h) * std::sin(gamma) * horizontalDistanceRate
+                    + (h + 2.0 * EARTH_RADIUS * sinHalfGamma * sinHalfGamma) * heightDifferenceRate) / distance;
+        }
+        case FLAT:
+            return (horizontalDistance * horizontalDistanceRate + h * heightDifferenceRate) / distance;
+        case FLAT_ELEVATION_SPHERICAL_RANGE: {
+            // Differentiate eq. 6.6-3 including the changing flat elevation,
+            // sin(alpha) = h / hypot(s, h) for a platform above the terminal.
+            // A negative height has its elevation clamped to zero instead.
+            const double flatDistance = std::hypot(horizontalDistance, h);
+            const double sinElevationRate = h > 0.0
+                    ? horizontalDistance * (horizontalDistance * heightDifferenceRate - h * horizontalDistanceRate)
+                            / (flatDistance * flatDistance * flatDistance)
+                    : 0.0;
+            const double root = distance + EARTH_RADIUS * std::sin(deg2rad(geometry.elevation));
+            return ((EARTH_RADIUS + h) * heightDifferenceRate - EARTH_RADIUS * distance * sinElevationRate) / root;
+        }
+        default:
+            throw cRuntimeError("Tr38811PathLossModel: unknown geometry %d", config_.geometry);
+    }
+}
+
 double Tr38811PathLossModel::slantRange(double elevation, double h0)
 {
     // eq. 6.6-3: d = sqrt(R_E^2 sin^2(alpha) + h0^2 + 2 h0 R_E) - R_E sin(alpha)

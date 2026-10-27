@@ -1,17 +1,32 @@
 %description:
 
-Doppler speed of the Jakes fading of an NTN link with satelliteDoppler --
-NtnChannelModel::radialSpeed(), the relative radial speed of the platform and
-the UE -- checked against eq. 13 of Pradhan and Dawadi, Discover Networks 2:24
-(2026), section 3.2.5, which the reference script transcribes as
-ntn_radial_speed.
+Doppler speed of the Jakes fading of an NTN link with satelliteDoppler,
+checked against eq. 13 of Pradhan and Dawadi, Discover Networks 2:24 (2026),
+section 3.2.5 -- the relative radial speed of the platform and the UE, which
+the reference script transcribes as ntn_radial_speed:
+
+- NtnChannelModel::radialSpeed() on the playground vectors, which is eq. 13 as
+  it stands;
+- the overload that takes the propagation model, which is the one the channel
+  model uses, for every ntnGeometry option, graded against
+  ntn_geometry_radial_speed: with "flat" and "flatElevationSphericalRange" (the
+  geometry of Simu5G 1.3.0) it must be eq. 13 on the playground vectors; with
+  "spherical", eq. 13 on the points the playground positions map to on the
+  sphere, which the reference script obtains as the numerical time derivative
+  of its own, independently computed spherical slant range;
+- Tr38811PathLossModel::slantRangeRate(), for every geometry, against the
+  numerical time derivative of the slant range computeGeometry() returns
+  (model checks).
 
 The cases are taken along the LEO pass of simulations/ntn (config LeoPass: a
-satellite at 600 km flying at 7.5 km/s along x, a UE driving at 30 m/s along
-x): the satellite approaching (t = 0 and 1 s), nearly overhead (t = 10 s) and
-receding (t = 20 s), the same approach with a static UE and with both
-velocities reversed, a satellite flying across the line of sight, a satellite
-moving along y, a hovering HAPS seen from a moving UE, and two static nodes.
+satellite at 600 km moving 7.5 km/s along x in the playground, a UE driving at
+30 m/s along x): the satellite approaching (t = 0 and 1 s), nearly overhead
+(t = 10 s) and receding (t = 20 s), the same approach with a static UE and
+with both velocities reversed, a satellite flying across the line of sight, a
+satellite moving along y, a hovering HAPS seen from a moving UE, and two static
+nodes. The geometry cases add motion along all three axes, equal and
+tangential velocities, zenith and nearly zenith, a changing altitude, and a
+motion along a level set of the selected slant range.
 
 %includes:
 #include "PathLossTestUtil.h"
@@ -44,6 +59,8 @@ const SpeedCase cases[] = {
     { Coord(0, 0, 1.5), Coord(10e3, 0, 20e3), ueVelocity, Coord::ZERO },               // hovering HAPS, UE driving away
     { Coord(0, 0, 1.5), Coord(10e3, 0, 20e3), Coord::ZERO, Coord::ZERO },              // nothing moves
 };
+
+// eq. 13 on the playground vectors
 for (const SpeedCase& c : cases)
     probe.record("ntn_radial_speed", {
             { "ux", c.ue.x }, { "uy", c.ue.y }, { "uz", c.ue.z },
@@ -55,18 +72,93 @@ for (const SpeedCase& c : cases)
 // a convention of the model: no line of sight between coincident positions
 probe.expectValue("coincident positions", NtnChannelModel::radialSpeed(Coord(1, 2, 3), Coord(1, 2, 3), ueVelocity, satVelocity), 0.0);
 
+const SpeedCase geometryCases[] = {
+    { Coord(1000, -2000, 1500), Coord(900e3, 400e3, 601500), Coord(30, -20, 15), Coord(7300, 1500, -120) }, // all three velocity components
+    { Coord(10, 20, 1500), Coord(700e3, 200e3, 601500), Coord(100, -50, 20), Coord(100, -50, 20) },       // equal velocities
+    { Coord(0, 0, 0), Coord(300e3, 400e3, 600e3), Coord::ZERO, Coord(-4000, 3000, 0) },                  // horizontal tangent, no range change
+    { Coord(100, 200, 1500), Coord(100, 200, 601500), Coord(25, -20, 15), Coord(7500, 10, -120) },        // zenith with vertical motion
+    { Coord(0, 0, 1.5), Coord(1500e3, -700e3, 600001.5), Coord(0, 0, 20), Coord(0, 0, -300) },          // changing altitude away from zenith
+    { Coord::ZERO, Coord(1760892.0991237287, 0, 600e3), Coord::ZERO, satVelocity },                     // spherical elevation 10 degrees
+    { Coord::ZERO, Coord(1, 0, 600e3), Coord::ZERO, satVelocity },                                     // nearly zenith
+};
+
+for (auto geometry : { Tr38811PathLossModel::SPHERICAL, Tr38811PathLossModel::FLAT,
+        Tr38811PathLossModel::FLAT_ELEVATION_SPHERICAL_RANGE }) {
+    Tr38811PathLossModel pathLoss;
+    Tr38811PathLossModel::Config config;
+    config.geometry = geometry;
+    pathLoss.configure(config);
+    unsigned int caseIndex = 0;
+
+    auto recordSpeed = [&](const SpeedCase& c) {
+        probe.record("ntn_geometry_radial_speed", {
+                { "geo", static_cast<double>(geometry) },
+                { "ux", c.ue.x }, { "uy", c.ue.y }, { "uz", c.ue.z },
+                { "bx", c.bs.x }, { "by", c.bs.y }, { "bz", c.bs.z },
+                { "vux", c.ueVelocity.x }, { "vuy", c.ueVelocity.y }, { "vuz", c.ueVelocity.z },
+                { "vbx", c.bsVelocity.x }, { "vby", c.bsVelocity.y }, { "vbz", c.bsVelocity.z } },
+                NtnChannelModel::radialSpeed(c.ue, c.bs, c.ueVelocity, c.bsVelocity, pathLoss));
+    };
+    auto checkSpeed = [&](const SpeedCase& c) {
+        // the Doppler speed the channel model uses, graded against the paper
+        recordSpeed(c);
+
+        // the slant-range rate, against the numerical time derivative of the
+        // slant range of the propagation model; the five-point stencil keeps
+        // roundoff and truncation near 1e-7 m/s even near zenith at 7.5 km/s
+        const Coord displacement = c.bs - c.ue;
+        const Coord relativeVelocity = c.bsVelocity - c.ueVelocity;
+        const double horizontal = std::hypot(displacement.x, displacement.y);
+        const double horizontalRate = horizontal > 0
+                ? (displacement.x * relativeVelocity.x + displacement.y * relativeVelocity.y) / horizontal : 0.0;
+        const double rate = pathLoss.slantRangeRate(horizontal, displacement.z, horizontalRate, relativeVelocity.z);
+        auto rangeAt = [&](double time) {
+            Coord difference = displacement + relativeVelocity * time;
+            return pathLoss.computeGeometry(std::hypot(difference.x, difference.y), difference.z).slantRange;
+        };
+        const double dt = 0.01;
+        const double numerical = (rangeAt(-2 * dt) - 8 * rangeAt(-dt) + 8 * rangeAt(dt) - rangeAt(2 * dt)) / (12 * dt);
+        probe.expectValue("slant-range rate, geometry " + std::to_string(static_cast<int>(geometry))
+                + " case " + std::to_string(caseIndex++), rate, numerical);
+    };
+    for (const SpeedCase& c : cases)
+        checkSpeed(c);
+    for (const SpeedCase& c : geometryCases)
+        checkSpeed(c);
+
+    // A motion along a level set of the selected slant range, built from its
+    // numerical partial derivatives only: its horizontal and vertical terms
+    // must cancel in the slant-range rate.
+    auto range = [&](double horizontal, double height) {
+        return pathLoss.computeGeometry(horizontal, height).slantRange;
+    };
+    const double horizontal = 400e3, height = 600e3, step = 10;
+    const double horizontalSlope = (range(horizontal - 2 * step, height) - 8 * range(horizontal - step, height)
+            + 8 * range(horizontal + step, height) - range(horizontal + 2 * step, height)) / (12 * step);
+    const double verticalSlope = (range(horizontal, height - 2 * step) - 8 * range(horizontal, height - step)
+            + 8 * range(horizontal, height + step) - range(horizontal, height + 2 * step)) / (12 * step);
+    checkSpeed({ Coord::ZERO, Coord(horizontal, 0, height), Coord::ZERO,
+            Coord(7500, 0, -7500 * horizontalSlope / verticalSlope) });
+
+    // no line of sight between coincident positions, in every geometry
+    const SpeedCase coincident = { Coord(1, 2, 3), Coord(1, 2, 3), ueVelocity, satVelocity };
+    recordSpeed(coincident);
+    probe.expectValue("coincident positions, geometry " + std::to_string(static_cast<int>(geometry)),
+            NtnChannelModel::radialSpeed(coincident.ue, coincident.bs, coincident.ueVelocity, coincident.bsVelocity, pathLoss), 0.0);
+}
+
 probe.summary();
 
 %postrun-command: ../../pathloss_reference.py --grade test.out >verdict.txt
 
 %contains: verdict.txt
-graded=10 failures=0
+graded=67 failures=0
 
 %not-contains: verdict.txt
 FAILED
 
 %contains: stdout
-modelchecks=1 modelfailures=0
+modelchecks=58 modelfailures=0
 
 %not-contains: stdout
 FAILED

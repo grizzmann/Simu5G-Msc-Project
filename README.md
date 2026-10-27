@@ -181,6 +181,9 @@ PHY
   - (an)isotropic antennas
 - Ideal channel model with configurable packet error rates, for protocol
   validation
+- Mixed terrestrial/satellite channel model with TR 38.811 large-scale
+  propagation and satellite Doppler-aware Jakes fading; see the
+  [NTN model guide](doc/ntn-channel-model.md) for its assumptions and limits
 - Background cells and background UEs, for large-scale scenarios
 
 Advanced features
@@ -215,9 +218,13 @@ Documentation
   and showcases, and the NED reference documentation. Its sources are
   in `doc/src`.
 - Example simulations are in `simulations/` (grouped into `lte/` and
-  `nr/`), tutorials in `tutorials/`, showcases in `showcases/`, emulation
-  examples in `emulation/`.
+  `nr/`, with satellite examples in `ntn/`), tutorials in `tutorials/`,
+  showcases in `showcases/`, and emulation examples in `emulation/`.
 - WHATSNEW.md describes the changes in each release.
+- The [NTN model guide](doc/ntn-channel-model.md),
+  [example instructions](simulations/ntn/README.md), and
+  [TR 38.811 implementation audit](doc/ntn-tr38811-audit.md) document the
+  satellite extension and its remaining shortcomings.
 
 Testing
 -------
