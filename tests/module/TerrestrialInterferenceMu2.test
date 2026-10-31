@@ -1,0 +1,32 @@
+%description:
+Independent band-level interference oracle for eight terrestrial NR UEs,
+two per cell per carrier, with simultaneous DL and UL traffic. Carriers use
+numerologies 0 and 2. Test-only PHY observers record complete transmitted/received frame maps; the
+checker independently rebuilds emissions and independently calculates each cross-cell
+contribution and SINR using deterministic TR 38.901 UMi LOS propagation.
+No NTN channel model, fading or shadowing is present. This verifies the
+shared mixed-numerology interference implementation, not channel calibration.
+
+%file: TerrestrialProbes.cc
+#define TERRESTRIAL_PROBE_NAMESPACE TerrestrialInterferenceMu2
+#include "TerrestrialInterferenceProbes.h"
+
+%file: TerrestrialProbes.ned
+import simu5g.stack.phy.PhyEnb;
+import simu5g.stack.phy.PhyUe;
+simple TerProbeEnb extends PhyEnb { @class(TerProbeEnb); }
+simple TerProbeUe extends PhyUe { @class(TerProbeUe); }
+
+%inifile: omnetpp.ini
+[General]
+output-vector-file = results.vec
+*.carrierAggregation.componentCarrier[1].numerologyIndex = 2
+include ../../lib/terrestrial_interference.ini
+
+%postrun-command: python3 ../../lib/check_terrestrial_interference.py test.out results.vec --mu 2 > verdict.txt
+
+%contains: verdict.txt
+Terrestrial multi-UE interference PASS
+
+%not-contains: verdict.txt
+FAILED

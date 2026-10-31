@@ -1,0 +1,31 @@
+%description:
+Reject inconsistent physical-link propagation settings rather than silently
+allowing CQI and reception to use different geometry. Endpoint antenna gains
+are deliberately allowed to differ and are tested by NtnRuntime.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 0.01s
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.gnb.mobility.initialX = 0m
+*.gnb.mobility.initialY = 0m
+*.gnb.mobility.initialZ = 600km
+*.ue[*].mobility.initialX = 20km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+**.mobility.constraintAreaMaxX = 2000km
+**.mobility.constraintAreaMaxZ = 1000km
+*.ue[*].cellularNic.nrChannelModel[*].ntnGeometry = "flat"
+**.shadowing = false
+**.fading = false
+include ../../lib/defaults.ini
+
+%exitcode: 1
+
+%contains: stderr
+NtnChannelModel: inconsistent 'ntnGeometry'

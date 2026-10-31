@@ -1,0 +1,333 @@
+%description:
+Deterministic teardown and stale-control regressions on a real LTE test
+network. A released UE link must forget its grants, H-ARQ starting state and
+RAC/BSR timers. Old grants and RAC responses cannot repopulate a detached
+UE's state. Buffered and in-flight RAC requests from departed UEs must not
+collide with a still-attached UE or reach the released AMC state in the old
+cell. The probe subclasses expose and observe these existing production paths;
+they do not replace their decision logic. The checker scenario parameter lets
+negative controls exercise reset, stale UE controls and stale cell requests
+separately (1, 2 and 3; zero runs all of them). Scenarios 4 and 5 isolate a
+stale scheduler request and a late RLC response for additional negative controls.
+
+%file: MacLifecycle.ned
+import simu5g.test.moduletest.lib.EpcSessionTestNetwork;
+import simu5g.stack.mac.LteMacUe;
+import simu5g.stack.mac.LteMacEnb;
+import simu5g.stack.mac.scheduler.LteSchedulerEnbUl;
+
+module LifecycleUeMac extends LteMacUe { @class(LifecycleUeMac); }
+module LifecycleEnbMac extends LteMacEnb {
+    parameters:
+        ulSchedulerType @enum(LteSchedulerEnbUl,NrSchedulerGnbUl,LteSchedulerEnbUlD2D,NrSchedulerGnbUlD2D,LifecycleUlScheduler) = default("LifecycleUlScheduler");
+        @class(LifecycleEnbMac);
+}
+simple LifecycleUlScheduler extends LteSchedulerEnbUl { @class(LifecycleUlScheduler); }
+simple LifecycleChecker
+{
+    parameters:
+        int scenario = default(0);
+        @class(LifecycleChecker);
+}
+network MacLifecycleNetwork extends EpcSessionTestNetwork
+{
+    submodules:
+        checker: LifecycleChecker;
+}
+
+%file: MacLifecycle.cc
+#include <iostream>
+#include "simu5g/stack/mac/LteMacUe.h"
+#include "simu5g/stack/mac/LteMacEnb.h"
+#include "simu5g/stack/mac/scheduler/LteSchedulerEnbUl.h"
+#include "simu5g/stack/mac/packet/LteSchedulingGrant.h"
+#include "simu5g/stack/mac/packet/LteRac_m.h"
+#include "simu5g/stack/phy/PhyUe.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+using namespace inet;
+
+namespace MacHandoverLifecycle {
+static void require(bool condition, const char *what)
+{
+    if (!condition)
+        throw cRuntimeError("MacHandoverLifecycle: %s", what);
+}
+
+class LifecycleUeMac : public LteMacUe
+{
+  public:
+    void armOldLinkState()
+    {
+        Enter_Method_Silent();
+        schedulingGrant_[GHz(2)] = makeShared<LteSchedulingGrant>();
+        periodCounter_[GHz(2)] = expirationCounter_[GHz(2)] = 9;
+        requestedSdus_ = 3;
+        emptyScheduleList_ = false;
+        firstTx = true;
+        currentHarq_ = 7;
+        racRequested_ = true;
+        racBackoffTimer_ = currentRacTry_ = raRespTimer_ = 4;
+        bsrRtxTimer_ = periodicBsrTimer_ = 4;
+        bsrTriggered_ = true;
+    }
+    void checkReset()
+    {
+        Enter_Method_Silent();
+        require(schedulingGrant_.empty() && periodCounter_.empty() && expirationCounter_.empty(),
+                "released link retained a grant or its counters");
+        require(scheduleList_.empty() && macPduList_.empty() && requestedSdus_ == 0 && emptyScheduleList_,
+                "released link retained a scheduling decision");
+        require(!firstTx && currentHarq_ == 0, "released link retained its first-transmission H-ARQ state");
+        require(!racRequested_ && racBackoffTimer_ == 0 && currentRacTry_ == 0 && raRespTimer_ == 0,
+                "released link retained an access request or timer");
+        require(bsrRtxTimer_ == 0 && periodicBsrTimer_ == 0 && !bsrTriggered_,
+                "released link retained a BSR or timer");
+        for (int i = 0; i < 10; ++i)
+            require(!tickPeriodicBsrTimer() && !bsrTriggered_, "released link's periodic BSR timer restarted");
+    }
+    void deliverOldControls(MacNodeId oldCell)
+    {
+        Enter_Method_Silent();
+        auto *grantPacket = new Packet("old grant");
+        grantPacket->insertAtFront(makeShared<LteSchedulingGrant>());
+        auto info = grantPacket->addTag<UserControlInfo>();
+        info->setSourceId(oldCell);
+        info->setCarrierFrequency(GHz(2));
+        macHandleGrant(grantPacket);
+        require(getSchedulingGrant(GHz(2)) == nullptr, "a detached UE accepted an old grant");
+
+        auto *response = new Packet("old RAC response");
+        auto rac = makeShared<LteRac>();
+        rac->setSuccess(true);
+        response->insertAtFront(rac);
+        response->addTag<UserControlInfo>()->setSourceId(oldCell);
+        macHandleRac(response);
+        require(!bsrTriggered_, "a detached UE accepted an old RAC response");
+    }
+    void deliverOldSdu(MacNodeId oldCell)
+    {
+        Enter_Method_Silent();
+        auto *pkt = new Packet("late RLC response");
+        auto flow = pkt->addTag<FlowControlInfo>();
+        flow->setDirection(UL);
+        flow->setDestId(oldCell);
+        handleUpperMessage(pkt);
+        require(requestedSdus_ == 0 && connDescOut_.empty(), "a late RLC response revived a released schedule");
+    }
+    void checkNewGrant(MacNodeId cell)
+    {
+        Enter_Method_Silent();
+        auto *pkt = new Packet("new serving-cell grant");
+        pkt->insertAtFront(makeShared<LteSchedulingGrant>());
+        auto info = pkt->addTag<UserControlInfo>();
+        info->setSourceId(cell);
+        info->setCarrierFrequency(GHz(2));
+        macHandleGrant(pkt);
+        require(getSchedulingGrant(GHz(2)) != nullptr, "reattached UE rejected its new serving cell's grant");
+        deleteQueues(cell);
+    }
+};
+Define_Module(LifecycleUeMac);
+
+class LifecycleUlScheduler : public LteSchedulerEnbUl
+{
+  public:
+    void seedPhases(MacNodeId departed, MacNodeId attached)
+    {
+        harqStatus_[GHz(2)][departed] = 5;
+        harqStatus_[GHz(2)][attached] = 3;
+    }
+    void checkReleasedPhase(MacNodeId departed, MacNodeId attached)
+    {
+        require(harqStatus_.at(GHz(2)).count(departed) == 0,
+                "cell retained its released UE's synchronous H-ARQ phase");
+        require(harqStatus_.at(GHz(2)).at(attached) == 3,
+                "releasing one UE reset another UE's H-ARQ phase");
+    }
+    void checkFreshPhase(MacNodeId reattached)
+    {
+        updateHarqDescs();
+        require(harqStatus_.at(GHz(2)).at(reattached) == 0,
+                "reattached UE did not start with a fresh receive H-ARQ phase");
+    }
+};
+Define_Module(LifecycleUlScheduler);
+
+class LifecycleEnbMac : public LteMacEnb
+{
+  public:
+    int racResponses = 0;
+    MacNodeId successfulUe = NODEID_NONE;
+
+    void queueRac(MacNodeId ue)
+    {
+        Enter_Method_Silent();
+        auto *pkt = new Packet("RAC probe");
+        auto rac = makeShared<LteRac>();
+        rac->setPreambleIndex(7);
+        pkt->insertAtFront(rac);
+        auto info = pkt->addTag<UserControlInfo>();
+        info->setSourceId(ue);
+        info->setDestId(nodeId_);
+        info->setCarrierFrequency(GHz(2));
+        info->setFrameType(RACPKT);
+        macHandleRac(pkt);
+    }
+    int pendingFor(MacNodeId ue)
+    {
+        int count = 0;
+        for (auto& [preamble, requests] : pendingRacRequests_)
+            for (auto *pkt : requests)
+                count += pkt->getTag<UserControlInfo>()->getSourceId() == ue;
+        return count;
+    }
+    void resolveNow()
+    {
+        Enter_Method_Silent();
+        resolveRacCollisions();
+    }
+    void createFreshRxBuffer(MacNodeId ue)
+    {
+        Enter_Method_Silent();
+        UserControlInfo info;
+        info.setDirection(UL);
+        harqRxBuffers_[GHz(2)][ue] = createRxHarqBuffer(ue, &info);
+    }
+    void checkStaleScheduler(MacNodeId departed, MacNodeId attached)
+    {
+        Enter_Method_Silent();
+        // Establish the same AMC state as ConnectionControlEnb would on a
+        // real active link (this no-traffic probe need not have a bearer yet),
+        // then perform its teardown for the departing UE.
+        for (const MacNodeId ue : {departed, attached}) {
+            amc_->attachUser(ue, UL);
+            amc_->attachUser(ue, DL);
+        }
+        amc_->detachUser(departed, UL);
+        amc_->detachUser(departed, DL);
+        // Represents a request delivered after the old cell released its UE.
+        enbSchedulerUl_->signalRac(departed, GHz(2));
+        auto *decisions = enbSchedulerUl_->schedule();
+        bool servedAttached = false;
+        for (const auto& [carrier, list] : *decisions)
+            for (const auto& [key, blocks] : list) {
+                require(key.first.getNodeId() != departed, "old cell scheduled a departed UE");
+                servedAttached |= key.first.getNodeId() == attached && blocks > 0;
+            }
+        require(servedAttached, "ignoring stale RAC also prevented service to the attached UE");
+    }
+  protected:
+    void sendLowerPackets(cPacket *pkt) override
+    {
+        // Observe the actual collision decisions without transmitting synthetic
+        // probe packets. All other traffic keeps the normal path.
+        auto *packet = check_and_cast<Packet *>(pkt);
+        if (packet->getTag<UserControlInfo>()->getFrameType() == RACPKT) {
+            ++racResponses;
+            if (packet->peekAtFront<LteRac>()->getSuccess())
+                successfulUe = packet->getTag<UserControlInfo>()->getDestId();
+            delete packet;
+        }
+        else
+            LteMacEnb::sendLowerPackets(pkt);
+    }
+};
+Define_Module(LifecycleEnbMac);
+
+class LifecycleChecker : public cSimpleModule
+{
+  protected:
+    // Let the initial time-zero core/registration messages finish first.
+    void initialize() override { scheduleAt(SimTime(1, SIMTIME_US), new cMessage("check")); }
+    void handleMessage(cMessage *msg) override
+    {
+        delete msg;
+        auto *net = getSystemModule();
+        auto *binder = check_and_cast<Binder *>(net->getSubmodule("binder"));
+        auto *ue = check_and_cast<LifecycleUeMac *>(net->getModuleByPath("ue[0].cellularNic.mac"));
+        auto *other = check_and_cast<LteMacUe *>(net->getModuleByPath("ue[1].cellularNic.mac"));
+        auto *cell = check_and_cast<LifecycleEnbMac *>(net->getModuleByPath("eNB.cellularNic.mac"));
+        const auto ueId = ue->getMacNodeId(), otherId = other->getMacNodeId(), cellId = cell->getMacNodeId();
+        const int scenario = par("scenario");
+        if (scenario == 0 || scenario == 1) {
+            ue->armOldLinkState();
+            ue->deleteQueues(cellId);
+            ue->checkReset();
+            ue->deliverOldSdu(cellId);
+            std::cout << "MAC link teardown PASS" << std::endl;
+        }
+        if (scenario == 5) {
+            ue->deleteQueues(cellId);
+            ue->deliverOldSdu(cellId);
+            std::cout << "MAC late RLC response PASS" << std::endl;
+        }
+
+        binder->unregisterServingNode(cellId, ueId);
+        ue->doHandover(NODEID_NONE);
+        check_and_cast<PhyUe *>(net->getModuleByPath("ue[0].cellularNic.phy"))->changeServingNode(NODEID_NONE);
+        if (scenario == 0 || scenario == 2) {
+            ue->deliverOldControls(cellId);
+            std::cout << "MAC stale UE controls PASS" << std::endl;
+        }
+        if (scenario == 0 || scenario == 3) {
+            cell->queueRac(ueId);
+            cell->queueRac(otherId);
+            cell->deleteQueues(ueId);
+            require(cell->pendingFor(ueId) == 0 && cell->pendingFor(otherId) == 1,
+                    "cell release retained the departed UE's buffered RAC");
+            cell->queueRac(ueId); // a later in-flight request from the old link
+            cell->resolveNow();
+            require(cell->racResponses == 1 && cell->successfulUe == otherId,
+                    "departed UE's RAC collided with an attached UE or received a response");
+            cell->checkStaleScheduler(ueId, otherId);
+            std::cout << "MAC stale cell requests PASS" << std::endl;
+        }
+        if (scenario == 4) {
+            cell->queueRac(otherId);
+            cell->resolveNow();
+            cell->checkStaleScheduler(ueId, otherId);
+            std::cout << "MAC stale scheduler request PASS" << std::endl;
+        }
+        if (scenario == 0 || scenario == 6) {
+            auto *scheduler = check_and_cast<LifecycleUlScheduler *>(cell->getSubmodule("schedulerUl"));
+            scheduler->seedPhases(ueId, otherId);
+            cell->deleteQueues(ueId);
+            scheduler->checkReleasedPhase(ueId, otherId);
+            binder->registerServingNode(cellId, ueId);
+            ue->doHandover(cellId);
+            check_and_cast<PhyUe *>(net->getModuleByPath("ue[0].cellularNic.phy"))->changeServingNode(cellId);
+            cell->createFreshRxBuffer(ueId);
+            scheduler->checkFreshPhase(ueId);
+            ue->checkNewGrant(cellId);
+            std::cout << "MAC reattachment phase PASS" << std::endl;
+        }
+    }
+};
+Define_Module(LifecycleChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = MacLifecycleNetwork
+*.numUe = 2
+*.ue[*].servingNodeId = 1
+*.ue[*].cellularNic.mac.typename = "LifecycleUeMac"
+*.eNB.cellularNic.mac.typename = "LifecycleEnbMac"
+*.eNB.cellularNic.mac.ulSchedulerType = "LifecycleUlScheduler"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+sim-time-limit = 0.002s
+include ../../lib/defaults.ini
+
+%contains: stdout
+MAC link teardown PASS
+
+%contains: stdout
+MAC stale UE controls PASS
+
+%contains: stdout
+MAC stale cell requests PASS
+
+%contains: stdout
+MAC reattachment phase PASS

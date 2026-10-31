@@ -1,0 +1,22 @@
+%description:
+Second-carrier DL interference with disabled flight time and co-channel
+neighbor traffic. The target UE uses only 2.2 GHz; both gNBs also have an
+independently allocated 2 GHz carrier. Independently reconstructed neighbor
+emissions must produce nonzero interference, for data and CQI, and the
+recorded SINR must match. This catches using carrier-local band indexes to
+read the interfering MAC's cell-wide allocator or allocation history.
+
+%inifile: omnetpp.ini
+[General]
+output-vector-file = results.vec
+**.ntnPropagationDelay = false
+*.ue[1].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+include ../../lib/ntn_carrier_interference.ini
+
+%postrun-command: python3 ../../lib/check_ntn_carrier_interference.py test.out results.vec --delay 0 --cochannel 1 > verdict.txt
+
+%contains: verdict.txt
+NTN carrier interference PASS
+
+%not-contains: verdict.txt
+FAILED

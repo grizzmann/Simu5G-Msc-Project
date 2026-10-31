@@ -12,6 +12,8 @@
 
 #include "simu5g/stack/mac/LteMacUe.h"
 
+#include <algorithm>
+#include <cmath>
 
 #include "simu5g/corenetwork/statsCollector/UeStatsCollector.h"
 #include "simu5g/stack/mac/buffer/LteMacBuffer.h"
@@ -79,6 +81,7 @@ void LteMacUe::initialize(int stage)
         WATCH(raRespTimer_);
         WATCH(bsrRtxTimer_);
         WATCH(bsrTriggered_);
+        WATCH(periodicBsrTimer_);
         WATCH(emptyScheduleList_);
     }
     else if (stage == INITSTAGE_SIMU5G_MAC_SCHEDULER_CREATION) {
@@ -166,6 +169,9 @@ void LteMacUe::initialize(int stage)
             }
         }
         scheduleAt(NOW + ttiPeriod_, ttiTick_);
+
+        // the periodicBSR-Timer counts TTIs, whose length is only known now
+        periodicBsrTimerStart_ = periodicBsrTimerTtis(par("periodicBsrTimer"), ttiPeriod_);
     }
 }
 
@@ -178,7 +184,30 @@ void LteMacUe::handleMessage(cMessage *msg)
             return;
         }
     }
+    // a TTI starts: the periodicBSR-Timer advances before this TTI's PDUs are built
+    if (msg == ttiTick_)
+        tickPeriodicBsrTimer();
     LteMacBase::handleMessage(msg);
+}
+
+unsigned int LteMacUe::periodicBsrTimerTtis(simtime_t period, double ttiPeriod)
+{
+    if (period < SIMTIME_ZERO)
+        throw cRuntimeError("LteMacUe: periodicBsrTimer must not be negative (%s)", period.str().c_str());
+    if (period == SIMTIME_ZERO)
+        return 0;
+    // whole TTIs, rounded up; the tolerance keeps an exact multiple (10ms / 0.5ms) exact
+    double ttis = period.dbl() / ttiPeriod;
+    return std::max(1u, (unsigned int)std::ceil(ttis * (1 - 1e-9)));
+}
+
+bool LteMacUe::tickPeriodicBsrTimer()
+{
+    if (periodicBsrTimer_ == 0 || --periodicBsrTimer_ > 0)
+        return false;
+    bsrTriggered_ = true;
+    EV << NOW << " LteMacUe::tickPeriodicBsrTimer - periodicBSR-Timer expired, Periodic BSR triggered" << endl;
+    return true;
 }
 
 int LteMacUe::macSduRequest()
@@ -262,6 +291,25 @@ UnitList LteMacUe::reserveTxHarqUnits(LteHarqBufferTx *txBuf, Direction dir)
 {
     // synchronous H-ARQ: use the empty units of the current process
     return txBuf->getEmptyUnits(currentHarq_);
+}
+
+bool LteMacUe::noFreeUlHarqProcess(GHz carrierFrequency)
+{
+    auto git = schedulingGrant_.find(carrierFrequency);
+    if (git == schedulingGrant_.end() || git->second == nullptr || git->second->getDirection() != UL)
+        return false;
+    auto cit = harqTxBuffers_.find(carrierFrequency);
+    if (cit == harqTxBuffers_.end())
+        return false; // created with the first PDU, all processes free
+    auto bit = cit->second.find(getMacCellId());
+    if (bit == cit->second.end())
+        return false;
+    const UnitList units = reserveTxHarqUnits(bit->second, UL);
+    // A new transmission starts in a completely empty process. In synchronous
+    // LTE, an unused second codeword does not make the current process usable
+    // while its first codeword still awaits feedback. insertPdu() enforces the
+    // same whole-process rule for the first PDU of a transmission.
+    return units.first == HARQ_NONE || !bit->second->getProcess(units.first)->isEmpty();
 }
 
 bool LteMacUe::bufferizePacket(cPacket *cpkt)
@@ -411,6 +459,10 @@ bool LteMacUe::buildStandaloneBsr()
         if (grant == nullptr || grant->getDirection() != UL || !emptyScheduleList_)
             continue;
 
+        // the PDU would find no H-ARQ unit and be discarded with its report
+        if (noFreeUlHarqProcess(carrierFreq))
+            continue;
+
         // the first carrier whose grant matches decides
         if (!isBsrPending())
             return false;
@@ -438,6 +490,7 @@ bool LteMacUe::buildStandaloneBsr()
         macPkt->setTimestamp(NOW);
 
         cancelBsr();
+        restartPeriodicBsrTimer();
         macPduList_[carrierFreq][{getMacCellId(), 0}] = macPkt;
         EV << "LteMacUe::buildStandaloneBsr - BSR-only PDU created, size " << size << endl;
         return true;
@@ -669,8 +722,9 @@ LteHarqBufferTx *LteMacUe::createTxHarqBuffer(MacNodeId destId, Direction dir)
 {
     if (dir != UL)
         throw cRuntimeError("LteMacUe::createTxHarqBuffer: direction %s not supported", dirToA(dir).c_str());
-    return new LteHarqBufferTx(binder_, (unsigned int)harqProcesses_, this,
-            check_and_cast<LteMacBase *>(binder_->getMacByNodeId(cellId_)));
+    auto *cellMac = check_and_cast<LteMacBase *>(binder_->getMacByNodeId(cellId_));
+    checkHarqProcessesMatch(cellMac);
+    return new LteHarqBufferTx(binder_, (unsigned int)harqProcesses_, this, cellMac);
 }
 
 // TODO: implement differentiated BSR attach (TS 36.321 / TS 38.321 5.4.5).
@@ -690,6 +744,7 @@ int64_t LteMacUe::appendBsr(inet::Ptr<LteMacPdu> macPdu)
     macPdu->pushCe(bsr);
 
     bsrTriggered_ = false;
+    restartPeriodicBsrTimer();
 
     EV << "LteMacUe::macPduMake - BSR with size " << size << " created" << endl;
     return size;
@@ -739,6 +794,16 @@ void LteMacUe::handleUpperMessage(cPacket *pktAux)
 {
     auto pkt = check_and_cast<Packet *>(pktAux);
     bool isLteRlcPduNewDataInd = (pkt->findTag<LteRlcNewDataTag>() != nullptr);
+    const auto flow = pkt->getTag<FlowControlInfo>();
+    if ((flow->getDirection() == UL && (cellId_ == NODEID_NONE || flow->getDestId() != cellId_)) ||
+            (!isLteRlcPduNewDataInd && requestedSdus_ == 0)) {
+        // A handover/reset can occur after an SDU was requested but before its
+        // RLC response is delivered. It belongs to the released schedule and
+        // must not recreate its queues or decrement the new request counter.
+        EV << "LteMacUe::handleUpperMessage - ignoring an SDU of a released schedule" << endl;
+        delete pkt;
+        return;
+    }
 
     // bufferize packet
     bufferizePacket(pkt);
@@ -886,6 +951,11 @@ void LteMacUe::handleSelfMessage()
             emptyScheduleList_ = true;
             std::map<GHz, LteSchedulerUeUl *>::iterator sit;
             for (auto [carrierFrequency, carrierLcgScheduler] : lcgScheduler_) {
+                if (noFreeUlHarqProcess(carrierFrequency)) {
+                    EV << "LteMacUe::handleSelfMessage - no free H-ARQ process for new data on carrier [" << carrierFrequency << "], the data stays queued" << endl;
+                    continue;
+                }
+
                 EV << "LteMacUe::handleSelfMessage - running LCG scheduler for carrier [" << carrierFrequency << "]" << endl;
                 LteMacScheduleList *carrierScheduleList = carrierLcgScheduler->schedule();
                 EV << "LteMacUe::handleSelfMessage - scheduled " << carrierScheduleList->size() << " connections on carrier " << carrierFrequency << endl;
@@ -946,10 +1016,15 @@ void LteMacUe::macHandleGrant(cPacket *pktAux)
     EV << NOW << " LteMacUe::macHandleGrant - UE [" << nodeId_ << "] - Grant received" << endl;
 
     auto pkt = check_and_cast<inet::Packet *>(pktAux);
+    const auto userInfo = pkt->getTag<UserControlInfo>();
+    if (cellId_ == NODEID_NONE || userInfo->getSourceId() != cellId_) {
+        EV << "LteMacUe::macHandleGrant - ignoring a grant from a cell no longer serving this UE" << endl;
+        delete pkt;
+        return;
+    }
     auto grant = pkt->popAtFront<LteSchedulingGrant>();
 
     // delete old grant
-    auto userInfo = pkt->getTag<UserControlInfo>();
     GHz carrierFrequency = userInfo->getCarrierFrequency();
 
     EV << NOW << " LteMacUe::macHandleGrant - Direction: " << dirToA(grant->getDirection()) << " Carrier: " << carrierFrequency << endl;
@@ -978,6 +1053,11 @@ void LteMacUe::macHandleGrant(cPacket *pktAux)
 void LteMacUe::macHandleRac(cPacket *pktAux)
 {
     auto pkt = check_and_cast<inet::Packet *>(pktAux);
+    if (cellId_ == NODEID_NONE || pkt->getTag<UserControlInfo>()->getSourceId() != cellId_) {
+        EV << "LteMacUe::macHandleRac - ignoring a response from a cell no longer serving this UE" << endl;
+        delete pkt;
+        return;
+    }
     auto racPkt = pkt->peekAtFront<LteRac>();
 
     if (racPkt->getSuccess()) {
@@ -1153,6 +1233,24 @@ void LteMacUe::deleteQueues(MacNodeId nodeId)
 {
     Enter_Method_Silent();
 
+    // Grants, pending reports and access timers belong to the released link,
+    // just as its connection and H-ARQ buffers do. A retained grant could build
+    // a PDU after detachment, when there is no peer MAC for its H-ARQ buffer.
+    schedulingGrant_.clear();
+    periodCounter_.clear();
+    expirationCounter_.clear();
+    scheduleList_.clear();
+    // These are non-owning aliases: macPduMake() has synchronously inserted
+    // them into H-ARQ buffers (freed below), or already deleted rejected PDUs.
+    macPduList_.clear();
+    requestedSdus_ = 0;
+    emptyScheduleList_ = true;
+    firstTx = false;
+    currentHarq_ = 0;
+    racRequested_ = false;
+    racBackoffTimer_ = currentRacTry_ = raRespTimer_ = 0;
+    bsrRtxTimer_ = periodicBsrTimer_ = 0;
+    bsrTriggered_ = false;
 
     // Delete outgoing connection descriptors
     for (auto cid : getActiveConnectionCids())

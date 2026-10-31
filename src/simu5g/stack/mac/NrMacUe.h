@@ -23,6 +23,39 @@ class NrMacUe : public LteMacUe
     NrMacUe();
 
   protected:
+    // UE-local slot timing (NED parameters slotAlignment, slotAlignmentGuard):
+    // with service-link flight time d, the UE's slot boundaries follow the
+    // downlink as received, i.e. the serving cell's slot grid shifted by
+    // d + guard, instead of the gNB grid itself
+    bool slotAlignment_ = false;
+    simtime_t slotAlignmentGuard_;
+    simtime_t slotOffset_;              // shift in effect for the next tick
+    MacNodeId alignedCell_ = NODEID_NONE; // cell the shift was computed for
+    simtime_t lastTick_;
+    simtime_t lastResync_ = -1.0;       // tick at which the shift last jumped (attach, handover)
+    // frames of the aligned cell received while a shift is in effect, those
+    // that came just after the slot boundary instead of before it, smallest lead
+    long alignedArrivals_ = 0;
+    long lateArrivals_ = 0;
+    simtime_t minArrivalLead_ = SIMTIME_MAX;
+    // largest flight time seen, and whether the H-ARQ advice has been given
+    simtime_t maxFlightTime_;
+    bool harqAdviceGiven_ = false;
+
+    void initialize(int stage) override;
+    void handleMessage(cMessage *msg) override;
+    void finish() override;
+
+    /// Service-link flight time from the serving cell, zero when unattached.
+    simtime_t servingFlightTime();
+
+    /// Called after each tick: moves the next tick to the serving cell's
+    /// received slot boundary plus the guard.
+    void alignSlotTiming();
+
+    /// Accounts a frame from the PHY against the slot boundary that should take it.
+    void checkArrivalTiming(cMessage *msg);
+
     /**
      * Main loop
      */

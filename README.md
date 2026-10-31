@@ -182,7 +182,8 @@ PHY
 - Ideal channel model with configurable packet error rates, for protocol
   validation
 - Mixed terrestrial/satellite channel model with TR 38.811 large-scale
-  propagation and satellite Doppler-aware Jakes fading; see the
+  propagation, service-link flight time and optional paper-style satellite
+  Doppler in shared Jakes fading; see the
   [NTN model guide](doc/ntn-channel-model.md) for its assumptions and limits
 - Background cells and background UEs, for large-scale scenarios
 

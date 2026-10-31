@@ -1,0 +1,35 @@
+%description:
+A potential satellite link with unbounded mobility and no explicit flight-time
+reservation must fail at initialization, visibly also in express mode. It
+must neither retain unbounded history nor silently truncate required emissions.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 0.02s
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.gnb.mobility.initialX = 0m
+*.gnb.mobility.initialY = 0m
+*.gnb.mobility.initialZ = 600km
+*.ue[*].mobility.initialX = 20km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+*.ue[*].mobility.typename = "LinearMobility"
+*.ue[*].mobility.speed = 1mps
+**.mobility.constraintAreaMinX = -inf m
+**.mobility.constraintAreaMaxX = inf m
+**.mobility.constraintAreaMinY = -inf m
+**.mobility.constraintAreaMaxY = inf m
+**.mobility.constraintAreaMaxZ = 1000km
+**.shadowing = false
+**.fading = false
+include ../../lib/defaults.ini
+
+%exitcode: 1
+
+%contains: stderr
+set interferenceHistoryMaxDelay to a finite maximum flight time

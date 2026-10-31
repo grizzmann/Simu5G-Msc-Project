@@ -25,6 +25,10 @@ module NrMacUeD2D extends NrMacUe
     parameters:
         @class("NrMacUeD2D");
 
+        // D2D links are timed on the cell's slot grid; UE-local slot timing
+        // (NrMacUe.slotAlignment) is not supported for D2D-capable UEs
+        slotAlignment = false;
+
         bool usePreconfiguredTxParams = default(false);
         int d2dCqi = default(7);
 

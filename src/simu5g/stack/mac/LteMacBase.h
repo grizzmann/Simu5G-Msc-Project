@@ -600,6 +600,13 @@ class LteMacBase : public cSimpleModule
     /// The base implementation supports the DL and UL directions only.
     virtual LteHarqBufferRx *createRxHarqBuffer(MacNodeId src, const UserControlInfo *userInfo);
 
+    /// Throws unless the peer MAC of a cellular link has as many H-ARQ processes
+    /// as this one. The process id travels with every PDU and is used as an index
+    /// at the receiver, so both ends must agree. Called when the first H-ARQ buffer
+    /// towards (or from) that peer is created, i.e. at attachment and after each
+    /// handover. A peer that no longer exists is not checked.
+    void checkHarqProcessesMatch(const LteMacBase *peer) const;
+
     /// Records the buffer-overflow statistic for a dropped packet of the given direction.
     virtual void recordBufferOverflow(Direction dir, double sample);
 };

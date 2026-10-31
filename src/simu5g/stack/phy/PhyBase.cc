@@ -14,6 +14,7 @@
 #include "simu5g/common/LteCommon.h"
 #include "simu5g/common/LteControlInfoTags_m.h"
 #include "simu5g/stack/mac/LteMacEnb.h"
+#include "simu5g/stack/phy/channelmodel/ChannelModelBase.h"
 
 namespace simu5g {
 
@@ -204,6 +205,10 @@ void PhyBase::sendUnicast(LteAirFrame *frame)
         return;
     }
 
+    auto *receiverPhy = dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(dest));
+    const simtime_t propagationDelay = receiverPhy
+            ? getPropagationDelayTo(receiverPhy, ci->getCarrierFrequency()) : SIMTIME_ZERO;
+
     // Remove control info to allow parsim packing
     if (frame->getControlInfo() != nullptr) {
         UserControlInfo *userControlInfo = check_and_cast<UserControlInfo *>(frame->removeControlInfo());
@@ -211,7 +216,29 @@ void PhyBase::sendUnicast(LteAirFrame *frame)
         delete userControlInfo;
     }
 
-    sendDirect(frame, 0, frame->getDuration(), receiver, getReceiverGateIndex(receiver, dest));
+    sendDirect(frame, propagationDelay, frame->getDuration(), receiver, getReceiverGateIndex(receiver, dest));
+}
+
+simtime_t PhyBase::getPropagationDelayTo(PhyBase *receiver, GHz carrierFrequency)
+{
+    // A service link has exactly one base station. Keep other radio topologies
+    // on their existing abstraction, including eNB-to-eNB beacon delivery.
+    if ((nodeType_ == NODEB) == (receiver->nodeType_ == NODEB))
+        return SIMTIME_ZERO;
+    auto *model = getChannelModel(carrierFrequency);
+    if (model == nullptr)
+        return SIMTIME_ZERO;
+    RadioLink link;
+    link.txId = nodeId_;
+    link.rxId = receiver->nodeId_;
+    link.txCoord = getCoord();
+    link.rxCoord = receiver->getCoord();
+    link.txIsBaseStation = nodeType_ == NODEB;
+    const simtime_t delay = model->getPropagationDelay(link);
+    // from now on, interference is evaluated against emission intervals
+    if (delay > SIMTIME_ZERO)
+        binder_->notePropagationDelay(delay);
+    return delay;
 }
 
 int PhyBase::getReceiverGateIndex(const cModule *receiver, MacNodeId dest) const

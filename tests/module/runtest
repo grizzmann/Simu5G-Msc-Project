@@ -24,7 +24,7 @@ echo
 # The C++ sources of the tests' %file sections are compiled into one executable,
 # linked with the Simu5G and INET libraries; tests without C++ run on it unchanged
 (cd work && opp_makemake -f --deep -o moduletests -DINET_IMPORT \
-     -I$SIMU5G_ROOT/src -I$INET_ROOT/src \
+     -I../lib -I$SIMU5G_ROOT/src -I$INET_ROOT/src \
      -L$SIMU5G_ROOT/src -lsimu5g'$(D)' \
      -L$INET_ROOT/src -lINET'$(D)' \
  && make MODE=$MODE -j$(nproc)) || exit 1

@@ -15,6 +15,8 @@
 
 #include "simu5g/stack/phy/packet/AirFrame_m.h"
 #include "simu5g/world/radio/LteChannelControl.h"
+#include "simu5g/stack/phy/PhyBase.h"
+#include "simu5g/stack/phy/packet/LteAirFrame.h"
 
 namespace simu5g {
 
@@ -78,6 +80,11 @@ void LteChannelControl::sendToChannel(RadioRef srcRadio, AirFrame *airFrame)
     for (auto r : neighbors) {
         coreEV << "sending message to radio\n";
         simtime_t delay = 0.0;
+        auto *sender = dynamic_cast<PhyBase *>(srcRadio->radioModule.get());
+        auto *receiver = dynamic_cast<PhyBase *>(r->radioModule.get());
+        auto *frame = dynamic_cast<LteAirFrame *>(airFrame);
+        if (sender && receiver && frame)
+            delay = sender->getPropagationDelayTo(receiver, frame->getAdditionalInfo().getCarrierFrequency());
         check_and_cast<cSimpleModule *>(srcRadio->radioModule.get())->sendDirect(airFrame->dup(), delay, airFrame->getDuration(), r->radioInGate);
     }
 

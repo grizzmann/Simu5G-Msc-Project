@@ -16,10 +16,14 @@ the reference script transcribes as ntn_radial_speed:
   of its own, independently computed spherical slant range;
 - Tr38811PathLossModel::slantRangeRate(), for every geometry, against the
   numerical time derivative of the slant range computeGeometry() returns
-  (model checks).
+  (model checks);
+- with "spherical", for a static UE in the orbital plane, the satellite
+  Doppler shift of TR 38.811 v15.4.0 sections 6.7.1 and 6.9.2,
+  (v_sat / c) (R / (R + h)) cos(alpha) f_c, as a speed, with the elevation
+  taken from an independently computed central angle (model checks).
 
 The cases are taken along the LEO pass of simulations/ntn (config LeoPass: a
-satellite at 600 km moving 7.5 km/s along x in the playground, a UE driving at
+satellite at 600 km moving 6.91 km/s along x in the playground, a UE driving at
 30 m/s along x): the satellite approaching (t = 0 and 1 s), nearly overhead
 (t = 10 s) and receding (t = 20 s), the same approach with a static UE and
 with both velocities reversed, a satellite flying across the line of sight, a
@@ -45,17 +49,17 @@ struct SpeedCase
 %activity:
 CaseRecorder probe(this, 1e-6);
 
-const Coord satVelocity(7500, 0, 0);
+const Coord satVelocity(6910.888225, 0, 0);
 const Coord ueVelocity(30, 0, 0);
 const SpeedCase cases[] = {
-    { Coord(1000, 0, 1.5), Coord(-75e3, 5e3, 600e3), ueVelocity, satVelocity },        // t = 0, approaching
-    { Coord(1030, 0, 1.5), Coord(-67.5e3, 5e3, 600e3), ueVelocity, satVelocity },      // t = 1 s
+    { Coord(1000, 0, 1.5), Coord(-69108.88225, 5e3, 600e3), ueVelocity, satVelocity },        // t = 0, approaching
+    { Coord(1030, 0, 1.5), Coord(-62197.994025, 5e3, 600e3), ueVelocity, satVelocity },      // t = 1 s
     { Coord(1300, 0, 1.5), Coord(0, 5e3, 600e3), ueVelocity, satVelocity },            // t = 10 s, nearly overhead
-    { Coord(1600, 0, 1.5), Coord(75e3, 5e3, 600e3), ueVelocity, satVelocity },         // t = 20 s, receding
-    { Coord(1000, 0, 1.5), Coord(-75e3, 5e3, 600e3), Coord::ZERO, satVelocity },       // static UE
-    { Coord(1000, 0, 1.5), Coord(-75e3, 5e3, 600e3), -ueVelocity, -satVelocity },      // both reversed: receding
+    { Coord(1600, 0, 1.5), Coord(69108.88225, 5e3, 600e3), ueVelocity, satVelocity },         // t = 20 s, receding
+    { Coord(1000, 0, 1.5), Coord(-69108.88225, 5e3, 600e3), Coord::ZERO, satVelocity },       // static UE
+    { Coord(1000, 0, 1.5), Coord(-69108.88225, 5e3, 600e3), -ueVelocity, -satVelocity },      // both reversed: receding
     { Coord(1000, 0, 1.5), Coord(1000, 0, 600e3), Coord::ZERO, satVelocity },          // overhead, across the line of sight
-    { Coord(1000, 0, 1.5), Coord(-75e3, 5e3, 600e3), ueVelocity, Coord(0, 7500, 0) },  // satellite moving along y
+    { Coord(1000, 0, 1.5), Coord(-69108.88225, 5e3, 600e3), ueVelocity, Coord(0, 7500, 0) },  // satellite moving along y
     { Coord(0, 0, 1.5), Coord(10e3, 0, 20e3), ueVelocity, Coord::ZERO },               // hovering HAPS, UE driving away
     { Coord(0, 0, 1.5), Coord(10e3, 0, 20e3), Coord::ZERO, Coord::ZERO },              // nothing moves
 };
@@ -147,6 +151,32 @@ for (auto geometry : { Tr38811PathLossModel::SPHERICAL, Tr38811PathLossModel::FL
             NtnChannelModel::radialSpeed(coincident.ue, coincident.bs, coincident.ueVelocity, coincident.bsVelocity, pathLoss), 0.0);
 }
 
+// TR 38.811 v15.4.0 sections 6.7.1 and 6.9.2: the Doppler shift of a static UE
+// due to the satellite motion is f_d = (v_sat / c) (R / (R + h)) cos(alpha) f_c,
+// v_sat being the orbital speed and alpha the elevation, for a UE in the orbital
+// plane. In spherical mode a horizontal playground velocity is that of the
+// sub-satellite point, v_sat R / (R + h). The elevation of each case comes
+// from the central angle theta, tan(alpha) = (cos(theta) - R / (R + h)) / sin(theta).
+{
+    Tr38811PathLossModel pathLoss;
+    Tr38811PathLossModel::Config config;
+    config.geometry = Tr38811PathLossModel::SPHERICAL;
+    pathLoss.configure(config);
+    const double R = 6371e3, h = 600e3, vSat = 7562.2; // TR 38.811 section 5.3.4.3: 7.5622 km/s at 600 km
+    const double surfaceSpeed = vSat * R / (R + h);
+    for (double elevation : { 10.0, 30.0, 50.0, 70.0, 89.0 }) {
+        const double alpha = elevation * M_PI / 180;
+        const double theta = std::acos(R * std::cos(alpha) / (R + h)) - alpha;
+        const double check = std::atan2(std::cos(theta) - R / (R + h), std::sin(theta));
+        probe.expectValue("central angle of elevation " + std::to_string(static_cast<int>(elevation)), check, alpha);
+        for (double sign : { 1.0, -1.0 }) // receding, approaching
+            probe.expectValue("TR 38.811 satellite Doppler speed at elevation " + std::to_string(static_cast<int>(elevation)),
+                    NtnChannelModel::radialSpeed(Coord::ZERO, Coord(sign * R * theta, 0, h), Coord::ZERO,
+                            Coord(surfaceSpeed, 0, 0), pathLoss),
+                    vSat * R / (R + h) * std::cos(alpha));
+    }
+}
+
 probe.summary();
 
 %postrun-command: ../../pathloss_reference.py --grade test.out >verdict.txt
@@ -158,7 +188,7 @@ graded=67 failures=0
 FAILED
 
 %contains: stdout
-modelchecks=58 modelfailures=0
+modelchecks=73 modelfailures=0
 
 %not-contains: stdout
 FAILED

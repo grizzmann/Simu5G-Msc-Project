@@ -30,17 +30,20 @@ bool NrSchedulerGnbUl::checkEligibility(MacNodeId id, Codeword& cw, GHz carrierF
         LteHarqBufferRx *ulHarq = harqRxBuff->at(id);
         UnitList freeUnits = ulHarq->firstAvailable();
 
-        if (freeUnits.first != HARQ_NONE) {
-            if (freeUnits.second.empty())
-                // there is a process currently selected for user <id>, but all of its CWs have already been used.
-                return false;
-            // retrieving the CW index
-            cw = freeUnits.second.front();
-            // DEBUG check
-            if (cw > MAX_CODEWORDS)
-                throw cRuntimeError("NrSchedulerGnbUl::checkEligibility(): abnormal codeword id %d", (int)cw);
-            return true;
-        }
+        // every process still holds a PDU of this user: there is nowhere to
+        // receive a new transmission (retransmissions are granted by rtxschedule())
+        if (freeUnits.first == HARQ_NONE)
+            return false;
+
+        if (freeUnits.second.empty())
+            // there is a process currently selected for user <id>, but all of its CWs have already been used.
+            return false;
+        // retrieving the CW index
+        cw = freeUnits.second.front();
+        // DEBUG check
+        if (cw > MAX_CODEWORDS)
+            throw cRuntimeError("NrSchedulerGnbUl::checkEligibility(): abnormal codeword id %d", (int)cw);
+        return true;
     }
     return true;
 }

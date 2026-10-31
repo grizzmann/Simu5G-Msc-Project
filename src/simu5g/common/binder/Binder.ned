@@ -33,6 +33,12 @@ simple Binder
         int blerShift = default(0);
         double maxDataRatePerRb @unit("Mbps") = default(1.16Mbps);
         bool printTrafficGeneratorConfig = default(false);
+        // Maximum future radio flight time for interference-history retention.
+        // -1s derives a finite bound from mobility regions. If a platform may
+        // add flight time and those regions are unbounded, supply a finite
+        // nonnegative limit explicitly. Every actual flight time is checked.
+        // An explicit limit reserves history from startup for dynamic platforms.
+        double interferenceHistoryMaxDelay @unit(s) = default(-1s);
         // Notification (not a statistic): carries the id of a node that has just been
         // unregistered, so that holders of per-node state outside this module -- notably the
         // optional D2D layer, which the core must not reference -- can purge it.

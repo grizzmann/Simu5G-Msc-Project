@@ -205,7 +205,7 @@ class PhyBase : public ChannelAccess
     /**
      * Sends a frame to all NICs in range.
      *
-     * Frames are sent with zero transmission delay.
+     * Radio flight time is supplied by the selected carrier model.
      */
     virtual void sendBroadcast(LteAirFrame *airFrame);
 
@@ -286,6 +286,10 @@ class PhyBase : public ChannelAccess
     virtual int getReceiverGateIndex(const cModule *receiver, MacNodeId dest) const;
 
   public:
+    // Shared by unicast and LteChannelControl broadcasts. Uses the selected
+    // carrier model and positions at emission, without changing frame duration.
+    virtual simtime_t getPropagationDelayTo(PhyBase *receiver, GHz carrierFrequency);
+
     /*
      * Returns the current position of the node
      */

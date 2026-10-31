@@ -17,87 +17,47 @@
 
 #include "simu5g/stack/phy/channelmodel/StochasticChannelModel.h"
 #include "simu5g/stack/phy/channelmodel/Tr38811PathLossModel.h"
-
-namespace inet { class IMobility; }
+#include "simu5g/stack/phy/channelmodel/DopplerPhase.h"
 
 namespace simu5g {
 
 using namespace omnetpp;
 
 /**
- * Channel model for networks that mix non-terrestrial and terrestrial base
- * stations: every link to a base station above the satelliteAltitudeThreshold
- * altitude (a satellite or a HAPS) is evaluated with the large-scale model of
- * 3GPP TR 38.811 v15.4.0 section 6.6 (Tr38811PathLossModel), every other link
- * exactly as StochasticChannelModel evaluates it with the propagation study
- * selected by pathLossType. The fading, interference, SINR assembly and
- * reception decision are the shared ones.
+ * Mixed terrestrial/NTN channel with the large-scale terms of 3GPP TR 38.811
+ * v15.4.0 section 6.6 and the shared Simu5G reception/fading abstraction.
+ * Base stations strictly above satelliteAltitudeThreshold select NTN;
+ * terrestrial propagation and fading retain the base model's behavior.
  *
- * What an NTN link gets:
- * - the elevation angle and slant range of the link, from the positions of
- *   the two ends (see Tr38811PathLossModel for how the flat playground is
- *   mapped onto the report's spherical Earth);
- * - a coverage check: a link whose elevation is below minElevationAngle, or
- *   whose slant range exceeds maxSatelliteSlantDistance, is cut off with
- *   ATT_OUT_OF_COVERAGE;
- * - its LOS state, drawn from table 6.6.1-1 or fixed as ntnLos selects (the
- *   dynamicLos/fixedLos of the terrestrial links do not apply to it), and
- *   re-drawn when the UE has moved a correlation distance or the elevation has
- *   changed by losElevationDecorrelation since the last draw;
- * - FSPL + clutter loss + atmospheric absorption + scintillation, and the
- *   shadow fading with the sigma of tables 6.6.2-1 to 6.6.2-3;
- * - the antenna gains of the NTN link budget (antennaGainSatellite at the
- *   platform, antennaGainUeSatellite at the UE) instead of the terrestrial
- *   ones;
- * - with satelliteDoppler, the relative radial speed of its two ends as the
- *   Doppler speed of its Jakes fading (see computeFadingSpeed()).
+ * The UE owns LOS, its movement/elevation redraw anchors and the normalized
+ * shadowing deviate for each (UE, platform, carrier) link. CQI, reception and
+ * interference consult that same large-scale state. Fixed LOS is the default;
+ * dynamic mode draws from table 6.6.1-1. Temporal rules remain modeling choices.
  *
- * Channel state is per link. An NTN link keys its LOS state, shadowing and
- * fading by the (UE, base station) pair, so a UE that sees several platforms
- * has an independent realization towards each -- unlike the cellular links of
- * StochasticChannelModel, whose degenerate {UE, UE} key it leaves untouched
- * for terrestrial links.
+ * getAttenuation() returns propagation plus shadowing. Antenna gains come from
+ * the actual platform's antennaGainSatellite and actual UE's
+ * antennaGainUeSatellite through configureAntennaGains(), including ordinary
+ * interference budgets. Other propagation/state settings must agree between
+ * endpoints; mismatches are rejected. Platform antennas must be OMNI here;
+ * these constant gains do not implement the report's beam patterns.
  *
- * The shadow fading of an NTN link is sigma_SF(alpha, LOS) * z, with z a
- * standard normal deviate per link that evolves with the UE's movement exactly
- * as StochasticChannelModel's shadowing does (redrawn through an exponential
- * average window once the UE has travelled a correlation distance). Factoring
- * the sigma out keeps the marginal distribution N(0, sigma_SF^2) the report
- * prescribes while the elevation of a moving platform changes the sigma; with
- * a constant sigma it is the base model's process, drawing the same random
- * numbers at the same times.
+ * The default assumes a compensated common satellite shift: the Jakes paths
+ * of an NTN link turn with the reported displacement of the UE, as those of a
+ * terrestrial link (StochasticChannelModel::computeJakesPhase()), so DL CQI and
+ * reception see one phase. satelliteDoppler=true is the optional
+ * Pradhan/Dawadi section-3.2.5 paper extension: relative radial speed drives
+ * Jakes spread, its Doppler frequency integrated with a trapezoidal rule over
+ * the evaluation times (also used for motionSource "positionHistory"). It is
+ * not a carrier-offset/receiver tracking model or the complete TR 38.811 fading.
+ * Flat modes retain the Cartesian projection; spherical mode uses the mapped
+ * spherical range rate, with mobility speed interpreted as surface speed.
  *
- * Antenna gains. The link budget code shared with the terrestrial links (RSRP,
- * SINR, and the interference contributions) adds the terrestrial antenna gains
- * antennGainEnB and antennaGainUe to every link. For an NTN link the attenuation
- * returned by getAttenuation() is therefore reduced by the difference
- * (antennaGainSatellite + antennaGainUeSatellite) - (antennGainEnB + antennaGainUe),
- * which makes every one of those paths apply the NTN gains. As in the base
- * model, all channel models of a carrier are assumed to share their antenna
- * gain parameters.
- *
- * Doppler. With satelliteDoppler, the speed whose Doppler shift f_D = v fc / c
- * drives the Jakes fading of an NTN link is the relative radial speed of the
- * platform and the UE, eq. 13 of Pradhan and Dawadi, Discover Networks 2:24
- * (2026): |(v_platform - v_UE) . u|, with u the unit vector from the UE to the
- * platform (radialSpeed()). With ntnGeometry "flat" and
- * "flatElevationSphericalRange" it is evaluated on the playground positions
- * and velocities, as Simu5G 1.3.0 did; with "spherical", on the points the
- * playground maps them to on the sphere, which makes it the rate of change of
- * the spherical slant range. The velocities are the ones the mobility models
- * of the two nodes report (receiveSignal()); the UE speed of the terrestrial
- * links keeps coming from the position history of the base model. It is
- * applied to every path the fading is evaluated on -- RSRP, SINR and the
- * background-UE SINR of StochasticChannelModel::getSINR_bgUe(). The mobility
- * of a background UE is not followed (receiveSignal() only follows nodes with
- * a cellularNic), so its velocity counts as zero.
- *
- * Both ends of an NTN link must use this channel model on that carrier: the
- * downlink CQI computed at the platform reads the shadowing the UE holds for
- * the link. Each instance checks the channel model of a peer once, when it
- * first evaluates a link to it (checkPlatform(), checkUe()).
+ * With ntnPropagationDelay=true, actual PHY unicast (including feedback) and
+ * LteChannelControl broadcast delivery add selected slant range / c, using
+ * positions at emission. There is no feeder link or in-flight orbit solution.
+ * Background UEs remain outside the validated study scope.
  */
-class NtnChannelModel : public StochasticChannelModel, public cListener
+class NtnChannelModel : public StochasticChannelModel
 {
   public:
     // Attenuation returned for a link that is out of coverage, in dB
@@ -119,7 +79,7 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
 
     // LOS state of the NTN links (ntnLos): drawn from table 6.6.1-1, or fixed
     // to ntnFixedLos_
-    bool ntnDynamicLos_ = true;
+    bool ntnDynamicLos_ = false;
     bool ntnFixedLos_ = true;
 
     // elevation change (degrees) after which the LOS state of an NTN link is re-drawn
@@ -132,21 +92,25 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
     // use the relative radial speed of the platform as the Jakes Doppler speed
     bool satelliteDoppler_ = false;
 
-    // Per NTN link: the elevation (degrees) at which its LOS state was last drawn
-    std::map<LinkKey, double> losElevation_;
+    bool ntnPropagationDelay_ = true;
+
+    // Owned by the UE on this carrier, for every evaluator of this physical
+    // link. The redraw anchors belong to the same owner as the random draw.
+    struct LosState {
+        bool los;
+        inet::Coord position;
+        double elevation;
+    };
+    std::map<LinkKey, LosState> ntnLosState_;
+    std::map<LinkKey, DopplerPhase> ntnDopplerPhase_;
+    std::set<LinkKey> checkedLinks_;
 
     // Per NTN link: the standard normal deviate z of its shadowing, and when it
     // was last updated (the shadow fading is sigma_SF * z)
     ShadowFadingMap ntnShadowing_;
-
-    // Per cellular node: its mobility model, and its velocity as of its last
-    // mobility report; for satelliteDoppler (collected only when that is enabled)
-    struct NodeMotion
-    {
-        inet::IMobility *mobility = nullptr;
-        inet::Coord velocity;
-    };
-    std::map<const cModule *, NodeMotion> nodeMotion_;
+    // UE path length at the last draw, measured from mobility reports rather
+    // than inferred from its current speed and the age of the draw.
+    std::map<LinkKey, double> ntnShadowingDistance_;
 
     // NTN platforms, and UEs, whose configuration has been checked
     std::set<MacNodeId> checkedPlatforms_;
@@ -162,6 +126,9 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
      * StochasticChannelModel's for any other.
      */
     double getAttenuation(const RadioLink& link) override;
+    void configureAntennaGains(RadioLink& link) override;
+    simtime_t getPropagationDelay(const RadioLink& link) override;
+    bool mayAddPropagationDelay() const override;
 
     /*
      * Whether a link has an NTN platform at its base-station end.
@@ -219,9 +186,23 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
     /*
      * With satelliteDoppler, the relative radial speed of the two ends of an
      * NTN link (radialSpeed(), with the velocities their mobility models have
-     * reported); the UE speed otherwise.
+     * reported); the reported UE speed for other NTN links, and the supplied
+     * base-model UE speed for terrestrial links.
      */
     double computeFadingSpeed(const RadioLink& link, double ueSpeed) override;
+
+    /*
+     * For an NTN link with satelliteDoppler, or with motionSource
+     * "positionHistory", the integral over the evaluation times of the Doppler
+     * frequency of computeFadingSpeed(), which every path weights with the
+     * cosine of its angle of arrival; for the other links the base class's
+     * phase of the displacement of the UE.
+     */
+    bool computeJakesPhase(const RadioLink& link, double frequency, inet::Coord& phase) override;
+
+    bool computeNtnLos(const LinkKey& key, const inet::Coord& ueCoord, double elevation);
+    NtnChannelModel *platformChannelModel(MacNodeId bsId);
+    void checkLinkParameters(const LinkKey& key, NtnChannelModel *ue, NtnChannelModel *platform);
 
     /*
      * The TR 38.811 attenuation of an NTN link.
@@ -232,13 +213,29 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
      * The standard normal deviate of the shadowing of an NTN link; see the class
      * comment.
      */
-    virtual double computeNtnShadowingDeviate(const LinkKey& key, MacNodeId ueId, double speed, bool useUeSideMaps);
+    virtual double computeNtnShadowingDeviate(const LinkKey& key, MacNodeId ueId, double travelledDistance, bool useUeSideMaps);
 
     /*
      * The channel model of a UE on this carrier, which must be an
      * NtnChannelModel (throws otherwise).
      */
     NtnChannelModel *obtainUeChannelModel(MacNodeId ueId);
+
+    /*
+     * Whether the state of the NTN links of a UE is held by the channel model
+     * of that UE: true for an ordinary UE; false for a background UE, which
+     * has no channel model, and for a link without a UE identity (NODEID_NONE,
+     * as a legacy coordinate-only caller builds it). Links that are not
+     * UE-owned keep their state in the evaluating model, unchecked.
+     */
+    static bool isUeOwned(MacNodeId ueId);
+
+    /*
+     * The channel model that owns the LOS state and the shadowing of the NTN
+     * links of a UE on this carrier, and gives the UE antenna gain: the UE's
+     * own (obtainUeChannelModel()) if isUeOwned(), this one otherwise.
+     */
+    NtnChannelModel *ueOwner(MacNodeId ueId);
 
     /*
      * The NTN shadowing map held by the channel model of a UE on this carrier.
@@ -262,39 +259,19 @@ class NtnChannelModel : public StochasticChannelModel, public cListener
      * transmits with the antenna gain antennaGainSatellite, and the sectorial
      * pattern of a terrestrial base station would be applied to it on top of
      * that if it were configured as ANISOTROPIC, so that is rejected; and its
-     * channel model on this carrier must be an NtnChannelModel.
+     * channel model on this carrier must be an NtnChannelModel. The antenna
+     * is taken from the platform PHY's txDirection parameter, which is valid
+     * at any initialization stage, unlike PhyBase::getTxDirection().
      */
     void checkPlatform(MacNodeId bsId);
 
     /*
      * Checks, the first time a link of a UE to an NTN platform is evaluated,
      * that the channel model of the UE on this carrier is an NtnChannelModel.
-     * Background UEs have no channel model, and the beacon measurements of the
-     * initial cell selection (PhyUe::findCandidateEnb()) carry no UE id;
-     * neither is checked.
+     * Only UE-owned links are checked (isUeOwned()); normal initial candidate
+     * scans recover the local UE identity.
      */
     void checkUe(MacNodeId ueId);
-
-    /*
-     * Velocity of a node as of its last mobility report; zero for a node whose
-     * mobility has not reported one.
-     */
-    inet::Coord getNodeVelocity(MacNodeId nodeId);
-
-  public:
-    using cListener::receiveSignal;
-
-    /*
-     * With satelliteDoppler, records the velocity of a cellular node whenever
-     * its mobility model reports a move. The velocity is read from the mobility
-     * model while it reports, as ChannelAccess reads the position: asking a
-     * moving mobility model for its velocity at any other time makes it move
-     * first. The initial report of a mobility model that moves along segments
-     * (RandomWaypointMobility and the other LineSegmentsMobilityBase models)
-     * precedes the computation of its first velocity, so the velocities are
-     * read once more at INITSTAGE_LAST, when no model moves yet.
-     */
-    void receiveSignal(cComponent *source, simsignal_t signalID, cObject *obj, cObject *details) override;
 };
 
 } //namespace

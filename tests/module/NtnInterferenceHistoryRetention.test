@@ -1,0 +1,120 @@
+%description:
+Real DL allocation and UL emission histories must survive a late first use
+of a longer propagation delay. Capture existing emissions at 40 ms, then at
+75 ms note a 20 ms delay (larger than any previously evaluated service link)
+and re-read the emissions at 35--39 ms. The configured maximum is 20 ms, so
+these emissions can still contribute to a DL CQI after two flights. At 145 ms
+they must have been pruned. This checks both correctness and finite retention.
+
+%file: NtnInterferenceHistoryRetention.ned
+import simu5g.test.moduletest.lib.NtnInterferenceCarrierBandsNetwork;
+simple InterferenceHistoryProbe { @class(InterferenceHistoryProbe); }
+network NtnInterferenceHistoryRetentionNetwork extends NtnInterferenceCarrierBandsNetwork
+{
+    submodules:
+        historyProbe: InterferenceHistoryProbe;
+}
+
+%file: NtnInterferenceHistoryRetention.cc
+#include <cmath>
+#include <iostream>
+#include "simu5g/common/binder/Binder.h"
+#include "simu5g/stack/mac/LteMacEnb.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+
+namespace NtnInterferenceHistoryRetention {
+class InterferenceHistoryProbe : public cSimpleModule
+{
+    Binder *binder = nullptr;
+    LteMacEnb *mac = nullptr;
+    double occupation = 0;
+    simtime_t emitted;
+    MacNodeId emitter = NODEID_NONE;
+    bool captured = false;
+    bool checked = false;
+  protected:
+    void initialize() override
+    {
+        binder = check_and_cast<Binder *>(getParentModule()->getSubmodule("binder"));
+        mac = check_and_cast<LteMacEnb *>(getParentModule()->getSubmodule("gnb1")->getSubmodule("cellularNic")->getSubmodule("mac"));
+        scheduleAt(SimTime(0.040), new cMessage("capture"));
+    }
+    void handleMessage(cMessage *message) override
+    {
+        const Band band = mac->getCellInfo()->getCellwiseBand(GHz(2.2), 0);
+        if (!captured) {
+            occupation = mac->getDlBandOccupancy(band, SimTime(0.035), SimTime(0.039));
+            if (!(occupation > 0))
+                throw cRuntimeError("DL emission needed for the retention regression was already lost");
+            const auto *log = binder->getUlTransmissionLog(GHz(2.2));
+            if (log == nullptr || log->empty())
+                throw cRuntimeError("No actual UL emission captured for the retention regression");
+            for (const auto& record : *log)
+                if (record.start >= SimTime(0.035)) {
+                    emitted = record.start;
+                    emitter = record.info.nodeId;
+                    break;
+                }
+            if (emitter == NODEID_NONE)
+                throw cRuntimeError("No UL emission in the required future look-back window");
+            captured = true;
+            scheduleAt(SimTime(0.075), message);
+            return;
+        }
+        if (checked) {
+            const auto *log = binder->getUlTransmissionLog(GHz(2.2));
+            if (log == nullptr || log->empty() || log->front().start <= emitted
+                    || mac->getDlBandOccupancy(band, SimTime(0.035), SimTime(0.039)) != 0)
+                throw cRuntimeError("Old interference emissions were not pruned after their reserved horizon");
+            std::cout << "NTN future-delay history retention PASS" << std::endl;
+            delete message;
+            return;
+        }
+        binder->notePropagationDelay(SimTime(0.020));
+        if (binder->getInterferenceHistoryHorizon() != SimTime(0.043))
+            throw cRuntimeError("Explicit delay reservation did not produce a finite 43 ms horizon");
+        const double retained = mac->getDlBandOccupancy(band, SimTime(0.035), SimTime(0.039));
+        if (std::fabs(retained - occupation) > 1e-12)
+            throw cRuntimeError("DL history was pruned before the first longer-delay evaluation");
+        const auto *log = binder->getUlTransmissionLog(GHz(2.2));
+        bool retainedUl = false;
+        if (log != nullptr)
+            for (const auto& record : *log)
+                retainedUl = retainedUl || (record.start == emitted && record.info.nodeId == emitter);
+        if (!retainedUl)
+            throw cRuntimeError("UL history was pruned before the first longer-delay evaluation");
+        checked = true;
+        scheduleAt(SimTime(0.145), message);
+    }
+};
+Define_Module(InterferenceHistoryProbe);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = NtnInterferenceHistoryRetentionNetwork
+*.binder.interferenceHistoryMaxDelay = 20ms
+# The declared future region includes links longer than the initial 600 km
+# service links; movement during this short check is deliberately negligible.
+*.ue[0].mobility.typename = "LinearMobility"
+*.ue[0].mobility.speed = 1mps
+*.ue[0].mobility.initialMovementHeading = 0deg
+*.ue[0].mobility.constraintAreaMaxX = 10000km
+*.ue[1].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.ue[*].numApps = 2
+*.ue[*].app[1].typename = "CbrSender"
+*.ue[*].app[1].destAddress = "server"
+*.ue[*].app[1].destPort = 4000 + ancestorIndex(1)
+*.ue[*].app[1].localPort = 3089
+*.ue[*].app[1].packetSize = 60B
+*.ue[*].app[1].samplingTime = 5ms
+*.ue[*].app[1].startTime = 20ms
+*.server.numApps = 4
+*.server.app[2..3].typename = "CbrReceiver"
+*.server.app[2..3].localPort = 4000 + ancestorIndex(0) - 2
+include ../../lib/ntn_carrier_interference.ini
+
+%contains: stdout
+NTN future-delay history retention PASS

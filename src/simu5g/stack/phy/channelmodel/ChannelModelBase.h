@@ -187,6 +187,19 @@ class ChannelModelBase : public cSimpleModule
 
     virtual void setPhy(PhyBase *phy) { phy_ = phy; }
 
+    // Endpoint-aware link-budget hook. Existing terrestrial models retain the
+    // gains supplied by their caller.
+    virtual void configureAntennaGains(RadioLink& link) {}
+
+    // Radio flight time; existing terrestrial models preserve their zero-delay
+    // abstraction. Called by both direct and broadcast PHY delivery.
+    virtual simtime_t getPropagationDelay(const RadioLink& link) { return SIMTIME_ZERO; }
+
+    // Whether this platform model can add flight time at a future position.
+    // Binder calls this after mobility initialization to reserve bounded
+    // emission histories before the first delayed transmission is evaluated.
+    virtual bool mayAddPropagationDelay() const { return false; }
+
     /*
      * Compute the error probability of the transmitted packet according to CQI used, TX mode, and the received power
      * After that, it generates a random number to check if this packet will be corrupted or not

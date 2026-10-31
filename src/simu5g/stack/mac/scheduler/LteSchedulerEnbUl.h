@@ -106,6 +106,10 @@ class LteSchedulerEnbUl : public LteSchedulerEnb
 
 
     virtual void removePendingRac(MacNodeId nodeId);
+
+    /// Release the UE's synchronous H-ARQ phase together with its active
+    /// connections; a later attachment starts with a new receive buffer.
+    void removeActiveConnections(MacNodeId nodeId) override;
 };
 
 } //namespace

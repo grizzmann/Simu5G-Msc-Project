@@ -99,6 +99,27 @@ simple StochasticChannelModel extends ChannelModelBase
 
         double delayRms @unit(s) = default(363ns);
 
+        // Source of the UE motion behind the Jakes fading and the shadowing
+        // decorrelation; the same in the channel models of a UE and of its
+        // base stations (checked):
+        //  - "mobility": the velocities the mobility models report. Jakes path i
+        //    turns by (fc/c) (cos a_i, sin a_i) . D(t), a_i being its horizontal
+        //    arrival azimuth (uniform) and D(t) the UE displacement integrated
+        //    from the reported velocities: the time-varying Doppler phase of
+        //    TR 38.811 v15.4.0 section 6.8.1 for fixed arrival directions, whose
+        //    spectrum is that of Jakes for the reported speed. Shadowing
+        //    decorrelates over the distance between the reported positions.
+        //  - "positionHistory": the speed of earlier Simu5G releases, the
+        //    distance between the last positions the model evaluated the link
+        //    at over the time between them, in the absolute-time Jakes phase
+        //    and in the shadowing distance (speed x time since the last draw).
+        //    Positions change only at the mobility updates (updateInterval), so
+        //    for a UE evaluated every TTI this speed alternates between 0 and
+        //    spikes. Kept to reproduce earlier results.
+        // A base station is taken as fixed. Background UEs keep the position
+        // history in both modes.
+        string motionSource @enum("mobility","positionHistory") = default("mobility");
+
         // Whether interference from background cells is included in the SINR, in both UL and DL
         bool bgCellInterference = default(true);
         // Whether interference from external cells is included in the DL SINR (TODO possibly obsolete)

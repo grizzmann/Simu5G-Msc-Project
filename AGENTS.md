@@ -20,6 +20,10 @@ itself authorize fixing every issue described in the documentation.
   dependencies. The wrapper requires `nproc`; use a supported local equivalent
   or explicit test generation/build commands if it is unavailable. Do not edit
   production code just to accommodate a local test-tool incompatibility.
+- An `opp_test` executable loads `libsimu5g` by its install name, which in a
+  copied tree can still name the repository's library. For a control build,
+  load its library by path (`opp_run -l <tree>/src/simu5g`, as `bin/simu5g`
+  and the fingerprint runner do) and confirm with `DYLD_PRINT_LIBRARIES=1`.
 - Test generation and outputs belong in ignored work directories or temporary
   directories. For read-only reviews, put new outputs outside the repository.
 - Distinguish formula tests, runtime smoke tests, control comparisons, and
@@ -42,10 +46,16 @@ itself authorize fixing every issue described in the documentation.
   `src/simu5g/stack/phy/channelmodel/NtnChannelModel.{h,cc,ned}`.
 - Shared RSRP/SINR, interference, Jakes fading and reception decisions:
   `StochasticChannelModel.{h,cc,ned}` in the same directory.
+- Shared mobility reports, integrated displacement and reported travel:
+  `NodeMotionRegistry.{h,cc}` in that directory. The registry is shared per
+  simulation and keyed by module identity; do not replace it with independent
+  listeners or speed estimates in each channel model.
 - The reference is **3GPP TR 38.811 v15.4.0 (2020-09)**. Cite the exact
   section/table/equation. Do not silently substitute another revision, whose
-  tables can differ. The local reference supplied during this work was
-  `38811-f40.doc`; it contains embedded equations that plain-text extraction
+  tables can differ. The supplied local reference is
+  `/Users/grishanpradhan/Downloads/38811-f40.doc` (SHA-256
+  `88fa9b28cc982a93affc40ec207bf17cfc25a83113c64ac2e3681532880620d6`).
+  It contains embedded equations that plain-text extraction
   can omit. Do not mistake missing extracted equation text for missing source
   content.
 - The satellite Doppler extension follows Pradhan and Dawadi, *Evaluation of
@@ -65,10 +75,11 @@ itself authorize fixing every issue described in the documentation.
 - `ntnLos` controls satellite LOS independently of `dynamicLos`/`fixedLos`.
   Default LOS/SF/clutter lookups use the nearest reference elevation; optional
   linear interpolation is a compatibility extension.
-- Current dynamic LOS is drawn separately by the DL CQI and reception model
-  instances even though they share a fading/shadowing deviate. The audit
-  reproduces a 34.3-dB discrepancy. Do not assume that existing pair keys alone
-  provide a single downlink realization or describe this issue as fixed.
+- NTN LOS state and its redraw anchors are owned by the UE on the carrier,
+  together with the normalized shadowing deviate/RNG. DL CQI and reception
+  also share integrated Jakes phase. Regressions cover the former 34.3-dB
+  discrepancy. The original terrestrial branch still has instance-local LOS;
+  do not describe that inherited behavior as fixed by the NTN-only change.
 - With `ntnGeometry="spherical"`, horizontal separation is a surface arc to the
   sub-platform point. Satellite Doppler uses the corresponding spherical
   slant-range rate, including changing height. For a constant-height great-circle
@@ -83,18 +94,72 @@ itself authorize fixing every issue described in the documentation.
   unless the user requests a modeling change.
 - Keep velocities as vectors when computing radial motion. The magnitude of
   UE speed alone cannot supply its line-of-sight component.
-- Satellite gains are constant gains, not a Bessel beam/antenna model.
-  Matching endpoint/carrier configuration is important; existing peer checks
-  verify model type, not every propagation/gain parameter.
+- Satellite gains are constant gains, not a Bessel beam/antenna model. NTN
+  received-power/interference budgets read gains from the actual platform and
+  UE. Propagation/state, fading, noise and cable parameters must agree between
+  peers and are checked on first evaluation; gains are endpoint-specific.
+- `motionSource="mobility"` (default, shared with terrestrial models) drives
+  Jakes phase from the integral of reported horizontal UE velocity and shadowing
+  from travel between reported positions. Velocities hold until the next
+  report; turns between reports need adequate sampling. Arrival directions are
+  fixed and horizontal, so vertical UE motion contributes no Jakes phase.
+  `positionHistory` retains the earlier finite-difference speed (0/spike
+  artifact) and reproduces the pre-motion-change working-tree fingerprints;
+  it does not undo the other MAC/interference corrections or make every stored
+  CI fingerprint pass. Default mode changes 61 moving-UE rows in the local
+  comparison; background UEs keep the legacy path.
+- NTN paper-Doppler and compatibility paths integrate sampled frequencies;
+  the default motion path uses the reported-velocity integral described above.
+  satelliteDoppler=false assumes a compensated common satellite shift and is
+  the default. true retains the
+  paper's radial-speed Jakes-spread option, not a residual-CFO receiver model.
+  Adequate mobility/evaluation sampling remains necessary.
 - `zenithAtmosphericAttenuation` is a frequency-dependent input, currently
   zero by default. TR 38.811 requires gas absorption for Ka satellite
   deployments. A warning is not an automatic P.676 calculation. A value such
   as 0.26 dB is not a universal Ka-band constant.
 - Clear-sky rain/cloud omission and outdoor satellite terminals are legitimate
   baseline assumptions. Do not present them as mandatory missing fixes.
-- The active PHY unicast and `LteChannelControl` broadcast paths use zero radio
-  propagation delay. A generic `ChannelControl` distance/c implementation does
-  not establish delay support on the actual NTN path.
+- The active PHY unicast and `LteChannelControl` broadcast paths use the carrier
+  model's flight time. ntnPropagationDelay=true adds selected slant-range/c
+  on NTN links; terrestrial links retain zero delay for compatibility. This
+  uses positions at emission, with no feeder link or in-flight orbit solution.
+  With flight time, multi-cell interference uses the interferers' emissions at
+  their arrival times (overlap-weighted slot occupancy, each DL band mapped to
+  the same carrier in the interfering cell and counted for its own slot, no
+  symbol-level model). Histories are also used at zero delay when numerologies
+  differ, so shorter MAC TTIs do not erase longer-slot occupancy. Retention
+  is finite: Binder.interferenceHistoryMaxDelay=-1s derives a bound from
+  declared future mobility regions; potentially delayed links without finite
+  bounds require an explicit nonnegative maximum at initialization. Every
+  actual delay is checked. A stationary terrestrial base station retains no
+  flight history merely because its model is NtnChannelModel. Ordinary
+  mixed-numerology terrestrial history remains 3 ms. Dynamic platforms need
+  an explicit startup reservation if automatic initialization found no
+  potential delayed link; a late unreserved activation is rejected.
+  Single-numerology zero-delay links retain the slot-relative compatibility
+  path. Synthesized CQI and protocol timing still require
+  assessment before claiming calibrated NTN latency/TCP behavior.
+- The NR UE MAC aligns its slot ticks to the received downlink
+  (`slotAlignment`): UE-local, not TS 38.213 timing advance or K_offset, off
+  for `NrMacUeD2D` and not applied to the LTE leg. Both ends of a link must
+  have equal `harqProcesses` (checked); the NTN examples use 32 and a 10 ms
+  `periodicBsrTimer` on the UE's NR leg, whose MAC default (0s, infinity) is
+  unchanged. The UL guard against building PDUs with no free H-ARQ process
+  intentionally changes three terrestrial fingerprints (MultiCarrier-CBR-UL,
+  SingleCarrier-CBR-UL, UrbanNetwork). In the pre-motion-change compatibility
+  controls, the released-link UE MAC reset in
+  `LteMacUe::deleteQueues` changes FileTransfer-DL_UL; MultiCell-CBR-UL changes
+  only with both that reset and the UL scheduler no-free-process guard (selective
+  controls; not the emission-window interference, inactive at u=0). Compare shared changes, including the UMa/RMa rows, against a
+  local `main` build, not only the stored CSV.
+- Floating-point contraction changes some local fingerprints. The inference
+  that stored CI values used no contraction comes from local comparisons;
+  verify the actual CI compiler/platform rather than treating that inference
+  as an explanation for every mismatch. A debug build with
+  `CFLAGS_EXTRA=-ffp-contract=off` in a scratch copy is a comparison control,
+  not a replacement for CI recording. Default-motion LeoPass also needs its
+  intentional trajectory change recorded in the supported CI environment.
 - Initial cell selection directly scans Binder candidates; received beacons
   and ongoing handover measurements are additionally limited by channel-control
   neighbor range. Do not conflate these paths.
@@ -119,3 +184,30 @@ itself authorize fixing every issue described in the documentation.
 - Update the guide, audit status, example comments and relevant test expectations
   when an authorized change alters the documented behavior. Do not claim a
   shortcoming was fixed merely because it was documented.
+
+## Verification snapshot and commit discipline
+
+- The read-only debug review on **2026-10-31** verified a current library,
+  **20 passing unit tests**, **43 passing module tests** and one expected
+  failure (`TwoSessionsPerUe`, unfinished simultaneous PDU-session support).
+  All **226** fingerprint configurations completed without runtime errors;
+  **12 matched** their stored values and **214 differed**. Completion is not
+  fingerprint acceptance. Recheck these dated results after source changes.
+- Original/NTN-terrestrial UMa and RMa pairs were equal in all ingredients in
+  both motion modes. Six compatibility controls (those four rows and the two
+  NTN examples) reproduced their pre-motion-change local fingerprints. With
+  the default, LeoPass differs from its stored row; do not describe both NTN
+  examples as passing the stored baselines under the current defaults.
+- Earlier audit tables describe pre-motion-change behavior. In the current
+  `MultiCell-CBR-UL`, `u=2`, 10-s local control, default `mobility` produced
+  21.33 ms mean application delay and 0.1111 mean UL H-ARQ error, versus
+  13.13 ms and 0.0526 with `positionHistory`. These are scenario measurements,
+  not calibration targets or evidence that one mode is physically calibrated.
+- Commit required new sources with their users, especially `DopplerPhase.h`
+  and `NodeMotionRegistry.{h,cc}`, together with regression fixtures/checkers.
+  A full working-tree build can conceal dependencies missing from the index.
+  Exclude generated makefiles, generated message files, binaries, results and
+  scratch outputs. Preserve existing staged and working-tree changes.
+- The audit's October 29 SHA-256 table is historical. A completed commit's
+  Git tree identifies its source snapshot; do not relabel old hashes as
+  current or claim CI baselines/calibration were completed by committing.

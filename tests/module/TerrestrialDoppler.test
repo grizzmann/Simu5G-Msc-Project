@@ -1,0 +1,183 @@
+%description:
+Terrestrial Jakes Doppler and shadowing decorrelation follow the motion the
+mobility model reports (motionSource "mobility"). A LinearMobility UE drives
+at 10 m/s, heading 30 degrees, and reports every 100 ms, while the channel is
+evaluated every millisecond:
+
+- the Jakes phase vector of the gNB's DL CQI and of the UE's DL reception
+  equals (fc / c) times the UE displacement computed independently from the
+  configured speed and heading (TR 38.811 v15.4.0 section 6.8.1 with fixed
+  arrival directions), so that path i has the Doppler frequency
+  (fc / c) v cos(a_i - heading), and both evaluators see the same fading;
+- the speed is the reported 10 m/s at every evaluation, and the fading changes
+  at every evaluation, also between two position updates;
+- the shadowing is redrawn only after the reported travelled distance exceeds
+  correlationDistance (2.5 m here: at 0.3 s and 0.6 s).
+
+With motionSource "positionHistory" the same evaluations reproduce the speed
+of earlier releases: 0 between two position updates, so that the fading is
+frozen there, and a spike of 1 m over 1-2 ms after each update.
+
+%file: TerrestrialDoppler.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+import simu5g.stack.phy.channelmodel.StochasticChannelModel;
+
+simple TerrestrialMotionModel extends StochasticChannelModel { @class(TerrestrialMotionModel); }
+simple TerrestrialMotionChecker { @class(TerrestrialMotionChecker); }
+network TerrestrialDopplerNetwork extends NrSessionTestNetwork
+{
+    submodules:
+        checker: TerrestrialMotionChecker;
+}
+
+%file: TerrestrialDoppler.cc
+#include <cmath>
+#include <iostream>
+#include <set>
+#include "simu5g/stack/phy/channelmodel/StochasticChannelModel.h"
+#include "simu5g/stack/phy/PhyBase.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+using inet::Coord;
+
+namespace TerrestrialDoppler {
+static void equal(const char *what, double actual, double expected, double tolerance = 1e-9)
+{
+    if (!std::isfinite(actual) || std::fabs(actual - expected) > tolerance)
+        throw cRuntimeError("%s at t=%g: actual %.17g expected %.17g", what, simTime().dbl(), actual, expected);
+}
+class TerrestrialMotionModel : public StochasticChannelModel
+{
+  public:
+    using StochasticChannelModel::linkFor;
+    bool jakesPhase(const RadioLink& link, Coord& phase) { return computeJakesPhase(link, 0, phase); }
+    double speedOf(MacNodeId id, const Coord& position) { return computeSpeed(id, position); }
+    void reported(bool value) { reportedMotion_ = value; }
+};
+Define_Module(TerrestrialMotionModel);
+class TerrestrialMotionChecker : public cSimpleModule
+{
+  public:
+    TerrestrialMotionChecker() : cSimpleModule(1024 * 1024) {}
+    void activity() override
+    {
+        auto *net = getSystemModule();
+        auto *gnbPhy = check_and_cast<PhyBase *>(net->getModuleByPath("gnb.cellularNic.phy"));
+        auto *uePhy = check_and_cast<PhyBase *>(net->getModuleByPath("ue[0].cellularNic.nrPhy"));
+        auto *bs = check_and_cast<TerrestrialMotionModel *>(gnbPhy->getChannelModel(GHz(2)));
+        auto *ue = check_and_cast<TerrestrialMotionModel *>(uePhy->getChannelModel(GHz(2)));
+        const MacNodeId gid = gnbPhy->getMacNodeId(), uid = uePhy->getMacNodeId();
+        if (bs->par("motionSource").stdstringValue() != "mobility")
+            throw cRuntimeError("Unexpected default motionSource");
+
+        // DL CQI at the gNB (from the UE's feedback) and DL reception at the UE
+        auto info = [&](bool cqi) {
+            UserControlInfo ci;
+            ci.setDirection(DL);
+            ci.setCarrierFrequency(GHz(2));
+            ci.setTxPower(40);
+            ci.setSourceId(cqi ? uid : gid);
+            ci.setDestId(cqi ? gid : uid);
+            ci.setFrameType(cqi ? FEEDBACKPKT : BEACONPKT);
+            ci.setCoord(cqi ? uePhy->getCoord() : gnbPhy->getCoord());
+            return ci;
+        };
+
+        // the configured motion, independently of the model
+        const double speed = 10, heading = 30 * M_PI / 180;
+        const double cyclesPerMetre = 2e9 / SPEED_OF_LIGHT;
+        auto expectedPhase = [&](double t) {
+            return Coord(std::cos(heading), std::sin(heading), 0) * (speed * t * cyclesPerMetre);
+        };
+
+        // half a millisecond off the mobility updates, which are at multiples of 100 ms
+        wait(0.0005);
+        std::set<int> redraws;
+        double previousRsrp = NAN, previousShadowing = NAN;
+        for (int k = 0; k < 650; ++k) {
+            auto cqi = info(true), reception = info(false);
+            const RadioLink cqiLink = bs->linkFor(&cqi), receptionLink = ue->linkFor(&reception);
+            Coord cqiPhase, receptionPhase;
+            if (!bs->jakesPhase(cqiLink, cqiPhase) || !ue->jakesPhase(receptionLink, receptionPhase))
+                throw cRuntimeError("No reported-motion Jakes phase");
+            const Coord expected = expectedPhase(simTime().dbl());
+            equal("CQI phase x", cqiPhase.x, expected.x);
+            equal("CQI phase y", cqiPhase.y, expected.y);
+            equal("reception phase x", receptionPhase.x, expected.x);
+            equal("reception phase y", receptionPhase.y, expected.y);
+            equal("reported speed", bs->speedOf(uid, uePhy->getCoord()), speed, 1e-12);
+
+            const double cqiRsrp = bs->getRSRP(nullptr, &cqi).at(0);
+            const double receptionRsrp = ue->getRSRP(nullptr, &reception).at(0);
+            equal("shared DL fading and shadowing", cqiRsrp, receptionRsrp, 1e-12);
+            if (cqiRsrp == previousRsrp)
+                throw cRuntimeError("Fading frozen at t=%g", simTime().dbl());
+            previousRsrp = cqiRsrp;
+            // the stack's own evaluations share this map, so look at when its
+            // value changes, not at who drew it
+            const double shadowing = ue->getShadowingMap()->at(receptionLink.stateKey).second;
+            if (k > 0 && shadowing != previousShadowing)
+                redraws.insert(k);
+            previousShadowing = shadowing;
+            wait(0.001);
+        }
+        // travelled 3 m by the report at 0.3 s and 6 m by the one at 0.6 s
+        if (redraws != std::set<int>{ 300, 600 })
+            throw cRuntimeError("Unexpected shadowing redraws: %zu", redraws.size());
+
+        // the earlier releases' speed, from the positions of the last evaluations
+        bs->reported(false);
+        ue->reported(false);
+        int zero = 0, spikes = 0, frozen = 0;
+        for (int k = 0; k < 200; ++k) {
+            auto cqi = info(true), reception = info(false);
+            Coord unused;
+            if (bs->jakesPhase(bs->linkFor(&cqi), unused))
+                throw cRuntimeError("Integrated phase with motionSource positionHistory");
+            const double legacySpeed = bs->speedOf(uid, uePhy->getCoord());
+            // 1 m over the 1 or 2 ms to the older of the last two evaluations
+            // (the stack evaluates this model too)
+            if (legacySpeed == 0)
+                ++zero;
+            else if (legacySpeed >= 0.1 * speed / 0.002 - 1e-6)
+                ++spikes;
+            else
+                throw cRuntimeError("Position-history speed %g is neither 0 nor a spike", legacySpeed);
+            const double rsrp = bs->getRSRP(nullptr, &cqi).at(0);
+            ue->getRSRP(nullptr, &reception);
+            if (legacySpeed == 0 && rsrp == previousRsrp)
+                ++frozen;
+            previousRsrp = rsrp;
+            wait(0.001);
+        }
+        if (spikes < 4 || zero < 180 || frozen < 175)
+            throw cRuntimeError("Unexpected position-history speeds: %d zero, %d spikes, %d frozen", zero, spikes, frozen);
+        std::cout << "Terrestrial Doppler: reported-motion phase, speed, shared fading, shadowing distance PASS; "
+                  << "position history: " << zero << " zero speeds, " << spikes << " spikes of 50x or more, "
+                  << frozen << " frozen fading samples of 200" << std::endl;
+    }
+};
+Define_Module(TerrestrialMotionChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = TerrestrialDopplerNetwork
+sim-time-limit = 0.9s
+*.gnb.cellularNic.channelModelType = "TerrestrialMotionModel"
+*.ue[*].cellularNic.nrChannelModelType = "TerrestrialMotionModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.carrierAggregation.componentCarrier[0].numBands = 1
+*.ue[*].mobility.typename = "LinearMobility"
+*.ue[*].mobility.speed = 10mps
+*.ue[*].mobility.initialMovementHeading = 30deg
+*.ue[*].mobility.updateInterval = 0.1s
+**.correlationDistance = 2.5m
+**.downlinkInterference = false
+**.uplinkInterference = false
+**.numBands = 1
+include ../../lib/defaults.ini
+
+%contains: stdout
+Terrestrial Doppler: reported-motion phase, speed, shared fading, shadowing distance PASS; position history:

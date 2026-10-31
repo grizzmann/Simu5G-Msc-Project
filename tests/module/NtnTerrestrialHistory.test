@@ -1,0 +1,83 @@
+%description:
+NtnChannelModel on a stationary terrestrial base station must keep no flight
+history, even with a moving UE and INET's infinite default constraint area.
+Exercise actual UL traffic, then verify both history paths stayed disabled.
+A late delayed-link activation without a startup reservation is rejected.
+
+%file: NtnTerrestrialHistory.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+simple TerrestrialHistoryChecker { @class(TerrestrialHistoryChecker); }
+network NtnTerrestrialHistoryNetwork extends NrSessionTestNetwork
+{
+    submodules:
+        checker: TerrestrialHistoryChecker;
+}
+
+%file: NtnTerrestrialHistory.cc
+#include <iostream>
+#include "simu5g/common/binder/Binder.h"
+using namespace omnetpp;
+using namespace simu5g;
+namespace NtnTerrestrialHistory {
+class TerrestrialHistoryChecker : public cSimpleModule
+{
+  public:
+    TerrestrialHistoryChecker() : cSimpleModule(128*1024) {}
+    void activity() override
+    {
+        auto *binder = check_and_cast<Binder *>(getSystemModule()->getSubmodule("binder"));
+        wait(0.2);
+        if (binder->keepsInterferenceHistory() || binder->getUlTransmissionLog(GHz(2)) != nullptr)
+            throw cRuntimeError("Terrestrial-only NTN configuration retained unused interference history");
+        bool rejected = false;
+        try { binder->notePropagationDelay(SimTime(0.01)); }
+        catch (const cRuntimeError& e) {
+            rejected = std::string(e.what()).find("reserve history from initialization") != std::string::npos;
+        }
+        if (!rejected || binder->keepsInterferenceHistory())
+            throw cRuntimeError("Late delayed link did not require a startup reservation");
+        std::cout << "Terrestrial NTN configuration: no flight history, late activation guarded PASS" << std::endl;
+    }
+};
+Define_Module(TerrestrialHistoryChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = NtnTerrestrialHistoryNetwork
+sim-time-limit = 0.22s
+output-scalar-file = results.sca
+**.scalar-recording = true
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.gnb.mobility.initialZ = 25m
+*.ue[*].mobility.initialZ = 1.5m
+*.ue[*].mobility.typename = "LinearMobility"
+*.ue[*].mobility.speed = 1mps
+**.mobility.constraintAreaMinX = -inf m
+**.mobility.constraintAreaMaxX = inf m
+**.mobility.constraintAreaMinY = -inf m
+**.mobility.constraintAreaMaxY = inf m
+**.mobility.constraintAreaMaxZ = inf m
+**.shadowing = false
+**.fading = false
+*.ue[*].numApps = 1
+*.server.numApps = 1
+*.ue[0].app[0].typename = "CbrSender"
+*.ue[0].app[0].destAddress = "server"
+*.ue[0].app[0].destPort = 3000
+*.ue[0].app[0].localPort = 3088
+*.ue[0].app[0].packetSize = 100B
+*.ue[0].app[0].samplingTime = 5ms
+*.ue[0].app[0].startTime = 10ms
+*.server.app[0].typename = "CbrReceiver"
+*.server.app[0].localPort = 3000
+include ../../lib/defaults.ini
+
+%contains: stdout
+Terrestrial NTN configuration: no flight history, late activation guarded PASS
+
+%postrun-command: python3 -c 'import pathlib; r=[s.split() for s in pathlib.Path("results.sca").read_text().splitlines()]; assert any(len(x)==4 and x[0]=="scalar" and x[2]=="cbrReceivedBytes:sum" and float(x[3])>100 for x in r)' > verdict.txt

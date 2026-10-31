@@ -197,7 +197,17 @@ LteHarqBufferRx *LteMacBase::createRxHarqBuffer(MacNodeId src, const UserControl
     Direction dir = (Direction)userInfo->getDirection();
     if (dir != DL && dir != UL)
         throw cRuntimeError("LteMacBase::createRxHarqBuffer: direction %s not supported", dirToA(dir).c_str());
+    checkHarqProcessesMatch(binder_->getMacFromMacNodeId(src));
     return new LteHarqBufferRx(harqProcesses_, this, binder_, src);
+}
+
+void LteMacBase::checkHarqProcessesMatch(const LteMacBase *peer) const
+{
+    if (peer != nullptr && peer->harqProcesses() != harqProcesses())
+        throw cRuntimeError("H-ARQ process count mismatch: %s has harqProcesses=%d, its peer %s has %d. "
+                "Both ends of a link must use the same number of processes (set harqProcesses "
+                "on the base-station MAC and on the matching UE MAC alike)",
+                getFullPath().c_str(), harqProcesses_, peer->getFullPath().c_str(), (int)peer->harqProcesses());
 }
 
 void LteMacBase::createOutgoingConnection(MacCid cid, const FlowDescriptor& connInfo)

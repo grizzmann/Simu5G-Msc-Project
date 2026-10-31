@@ -12,12 +12,15 @@
 
 #include "simu5g/stack/mac/NrMacUe.h"
 
+#include <cmath>
+
 #include "simu5g/stack/mac/buffer/LteMacBuffer.h"
 #include "simu5g/stack/mac/buffer/LteMacQueue.h"
 #include "simu5g/stack/mac/buffer/harq/LteHarqBufferRx.h"
 #include "simu5g/stack/mac/packet/LteMacSduRequest.h"
 #include "simu5g/stack/mac/packet/LteSchedulingGrant.h"
 #include "simu5g/stack/mac/scheduler/LteSchedulerUeUl.h"
+#include "simu5g/stack/phy/PhyBase.h"
 
 namespace simu5g {
 
@@ -26,6 +29,122 @@ Define_Module(NrMacUe);
 NrMacUe::NrMacUe()
 {
     isNr_ = true;
+}
+
+void NrMacUe::initialize(int stage)
+{
+    LteMacUe::initialize(stage);
+    if (stage == inet::INITSTAGE_LOCAL) {
+        slotAlignment_ = par("slotAlignment").boolValue();
+        slotAlignmentGuard_ = par("slotAlignmentGuard").doubleValue();
+        WATCH(slotOffset_);
+        WATCH(lateArrivals_);
+    }
+    else if (stage == INITSTAGE_SIMU5G_TTI_SETUP && slotAlignment_) {
+        if (slotAlignmentGuard_ < SIMTIME_ZERO || slotAlignmentGuard_ >= ttiPeriod_ / 2)
+            throw cRuntimeError("NrMacUe: slotAlignmentGuard=%s must be non-negative and below half a slot (%s)",
+                    slotAlignmentGuard_.str().c_str(), SimTime(ttiPeriod_ / 2).str().c_str());
+    }
+}
+
+void NrMacUe::handleMessage(cMessage *msg)
+{
+    const bool tick = msg == ttiTick_;
+    if (tick)
+        lastTick_ = NOW;
+    else if (slotOffset_ > SIMTIME_ZERO && !msg->isSelfMessage() && msg->getArrivalGate() == downInGate_)
+        checkArrivalTiming(msg);
+
+    LteMacUe::handleMessage(msg);
+
+    if (tick && slotAlignment_)
+        alignSlotTiming();
+}
+
+simtime_t NrMacUe::servingFlightTime()
+{
+    if (cellId_ == NODEID_NONE)
+        return SIMTIME_ZERO;
+    auto *cellPhy = dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(cellId_));
+    if (cellPhy == nullptr)
+        return SIMTIME_ZERO;
+    return cellPhy->getPropagationDelayTo(phy_, phy_->getPrimaryChannelModel()->getCarrierFrequency());
+}
+
+void NrMacUe::alignSlotTiming()
+{
+    const simtime_t flightTime = servingFlightTime();
+    if (flightTime > maxFlightTime_)
+        maxFlightTime_ = flightTime;
+
+    // The H-ARQ round trip grows by the 2d flight; one saturated UE of this NR
+    // MAC keeps its throughput with about 6 + floor(2d / slot) processes
+    // (measured: 6 at zero flight time). Fewer processes stall the link.
+    const int advisedProcesses = 6 + (int)std::floor(2 * flightTime.dbl() / ttiPeriod_);
+    if (flightTime > SIMTIME_ZERO && harqProcesses_ < advisedProcesses && !harqAdviceGiven_) {
+        harqAdviceGiven_ = true;
+        EV_WARN << "NrMacUe: harqProcesses=" << harqProcesses_ << " is below the about " << advisedProcesses
+                << " processes that a " << 2 * flightTime << " flight round trip needs at a "
+                << SimTime(ttiPeriod_) << " slot; H-ARQ will limit the throughput" << endl;
+    }
+
+    const simtime_t target = flightTime > SIMTIME_ZERO ? flightTime + slotAlignmentGuard_ : SIMTIME_ZERO;
+    if (target != slotOffset_) {
+        simtime_t next = ttiTick_->getArrivalTime() + (target - slotOffset_);
+        while (next <= NOW) {
+            // the boundary moved back past the next slot: skip that slot,
+            // keeping the numerology phase of the slots that follow
+            next += ttiPeriod_;
+            decreaseNumerologyPeriodCounter();
+        }
+        cancelEvent(ttiTick_);
+        scheduleAt(next, ttiTick_);
+        // a jump (attach, handover, first alignment) rather than the drift of a moving platform
+        if (cellId_ != alignedCell_ || std::fabs((target - slotOffset_).dbl()) > ttiPeriod_ / 4)
+            lastResync_ = NOW;
+        EV << "NrMacUe::alignSlotTiming - slot offset " << slotOffset_ << " -> " << target
+           << " (flight time " << flightTime << ")" << endl;
+        slotOffset_ = target;
+    }
+    alignedCell_ = cellId_;
+}
+
+void NrMacUe::checkArrivalTiming(cMessage *msg)
+{
+    // only frames of the cell the shift follows, outside the slot after a jump
+    auto *pkt = dynamic_cast<Packet *>(msg);
+    auto info = pkt != nullptr ? pkt->findTag<UserControlInfo>() : nullptr;
+    if (info == nullptr || info->getSourceId() != alignedCell_ || lastTick_ <= lastResync_ || !ttiTick_->isScheduled())
+        return;
+
+    // A frame is due at the first slot boundary after its arrival, which the
+    // guard places just after the frame's end. A frame in the first half of a
+    // slot has missed its boundary: the flight time grew by more than the guard
+    // since the shift was computed (e.g. at a coarse mobility update).
+    ++alignedArrivals_;
+    if (NOW - lastTick_ < ttiPeriod_ / 2) {
+        if (lateArrivals_++ == 0)
+            EV_WARN << "NrMacUe: a frame of cell " << alignedCell_ << " arrived " << NOW - lastTick_
+                    << " after the slot boundary it was due at; increase slotAlignmentGuard ("
+                    << slotAlignmentGuard_ << ") above the flight-time change between position updates" << endl;
+    }
+    else if (ttiTick_->getArrivalTime() - NOW < minArrivalLead_)
+        minArrivalLead_ = ttiTick_->getArrivalTime() - NOW;
+}
+
+void NrMacUe::finish()
+{
+    LteMacUe::finish();
+    if (maxFlightTime_ > SIMTIME_ZERO) {
+        recordScalar("servingFlightTimeMax", maxFlightTime_);
+        recordScalar("harqProcessesAdvised", 6 + (int)std::floor(2 * maxFlightTime_.dbl() / ttiPeriod_));
+    }
+    if (alignedArrivals_ > 0) {
+        recordScalar("slotAlignmentArrivals", alignedArrivals_);
+        recordScalar("slotAlignmentLateArrivals", lateArrivals_);
+        if (minArrivalLead_ < SIMTIME_MAX)
+            recordScalar("slotAlignmentMinLead", minArrivalLead_);
+    }
 }
 
 void NrMacUe::handleSelfMessage()
@@ -169,6 +288,11 @@ void NrMacUe::handleSelfMessage()
                 // skip if this is not the turn of this carrier
                 if (getNumerologyPeriodCounter(binder_->getNumerologyIndexFromCarrierFreq((carrierFrequency))) > 0)
                     continue;
+
+                if (noFreeUlHarqProcess(carrierFrequency)) {
+                    EV << "NrMacUe::handleSelfMessage - no free H-ARQ process for new data on carrier [" << carrierFrequency << "], the data stays queued" << endl;
+                    continue;
+                }
 
                 EV << "NrMacUe::handleSelfMessage - running LCG scheduler for carrier [" << carrierFrequency << "]" << endl;
                 LteMacScheduleList *carrierScheduleList = carrierLcgScheduler->schedule();

@@ -23,6 +23,41 @@ or, from the project root,
     make moduletests
     make MODE=debug moduletests
 
+The NTN regressions can be selected with:
+
+    MODE=debug ./runtest NtnLosConsistency.test NtnRuntime.test \
+        NtnInconsistentParameters.test NtnInconsistentPropagationDelay.test \
+        NtnTcpDelivery.test NtnTcpFading.test \
+        NtnSlotAlignment.test NtnSlotAlignmentGuard.test \
+        NtnInterferenceTiming.test NtnInterferenceMixedNumerology.test \
+        NtnLinkWithoutUeId.test NtnAnisotropicPlatformUeFirst.test
+
+They check shared dynamic LOS through movement/elevation redraws, endpoint
+gains and complete DL/UL budgets, shadowing marginals and sharing, fading
+phase and mobility wiring, actual unicast/feedback/broadcast flight times,
+configuration errors, complete 50,000-byte TCP transfers without and with
+shadowing and fading, the UE-local slot timing (exact delay arithmetic,
+H-ARQ advice, and the late-arrival report for a too-small guard), multi-cell
+interference with flight time (every DL and UL term, window, overlap weight
+and recorded SINR against an independent calculation in
+lib/check_ntn_interference.py, also on gNBs with a second carrier of another
+numerology), that links without a UE identity keep their LOS/shadowing state
+in the evaluating model, and that an ANISOTROPIC platform is rejected at
+initialization also when the UEs precede it. They do not calibrate the full
+NTN channel or every satellite protocol timer.
+
+TerrestrialDoppler.test covers the shared Jakes phase and shadowing of a
+moving terrestrial UE (motionSource "mobility"): the DL CQI and reception
+phase equal (fc/c) times the independently computed displacement, the fading
+changes at every evaluation, and shadowing is redrawn after correlationDistance
+of reported travel. It also records the 0/spike speeds of motionSource
+"positionHistory".
+
+HarqProcessMismatch.test and UlHarqNoFreeProcess.test cover shared MAC
+behavior (terrestrial cells): unequal H-ARQ process counts at the two ends of
+a link are rejected, and a saturated UL UE never discards a PDU it built for a
+grant while all its H-ARQ processes were busy.
+
 Both the Simu5G and the INET shared library must be built in the requested
 mode, and SIMU5G_ROOT and INET_ROOT must be set (source the setenv script of
 both projects). The generated files and the captured output of each run end
@@ -35,10 +70,49 @@ A test may also carry C++ code in %file sections (e.g. a module subclass that
 stands for another configuration policy): the runner compiles the C++ of all
 tests into one executable, linked with the Simu5G and INET libraries, and runs
 every test on it. lib/ holds the networks several tests share (package
-simu5g.test.moduletest.lib) and defaults.ini, which a test's omnetpp.ini
-includes:
+simu5g.test.moduletest.lib), C++ headers several tests share (lib/ is on the
+include path, e.g. #include "TerrestrialInterferenceProbes.h") and
+defaults.ini, which a test's omnetpp.ini includes:
 
     include ../../lib/defaults.ini
 
 A test of a rejected configuration expects exit code 1 and checks the error
 message on stderr, so that an error of another cause fails the test.
+
+The 2026-10-31 correctness regressions additionally include:
+
+    MODE=debug ./runtest LteNtnUlHarq.test MacHandoverLifecycle.test \
+        NtnShadowingMobility.test NtnInterferenceCarrier*.test \
+        NtnInterferenceMixedNumerologyZeroDelay.test \
+        NtnInterferenceHistory*.test NtnTerrestrialHistory.test \
+        EthernetSessionQosRuleFields.test
+
+These exercise LTE NTN UL with eight synchronous H-ARQ processes, complete
+link teardown and stale controls (including fresh reattachment), reported-path
+shadowing through stops/returns, second-carrier interference with delay on/off
+and different/matching neighbor frequencies, zero-delay mixed numerologies,
+retention before the first longer-delay evaluation, and Ethernet header-based
+QoS classification. The carrier checker reconstructs actual emissions and
+independently calculates their overlap, received powers and SINR.
+
+The bounded-history regressions exercise the Binder's retention contract:
+required old DL/UL emissions survive the first longer-delay query, then are
+pruned after the reserved horizon; a possible delayed link with unbounded
+automatic range fails visibly at initialization; a delay exceeding an
+explicit maximum is rejected. NtnTerrestrialHistory sends real uplink data
+with an infinite UE region and a stationary terrestrial base station, checks
+that no unused flight history was kept, and rejects late delayed-link
+activation without a startup reservation. Ordinary mixed-numerology
+terrestrial runs retain a finite 3-ms look-back, not unlimited history.
+
+The terrestrial interference oracle covers the shared mixed-numerology path
+without any NTN model:
+
+    MODE=debug ./runtest TerrestrialInterferenceMu*.test
+
+Eight NR UEs (two per cell per carrier, carriers of numerology 0 and 1..4,
+simultaneous DL and UL traffic, fixed TR 38.901 UMi LOS, no fading or
+shadowing) run through test-only PHY observers of the real transmit/receive
+paths. lib/check_terrestrial_interference.py rebuilds the emissions and
+independently recalculates each cross-cell DL/UL data and CQI contribution and
+SINR. This verifies the emission-window implementation, not channel calibration.
