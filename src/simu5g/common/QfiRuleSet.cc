@@ -10,6 +10,7 @@
 //
 
 #include "simu5g/common/QfiRuleSet.h"
+#include "simu5g/common/HeaderPacketFilter.h"
 
 namespace simu5g {
 
@@ -29,8 +30,9 @@ void QfiRuleSet::parseRule(const cValueMap *entry, const char *what)
     if (entry->containsKey("qfi") == rule.dscpAsQfi)
         throw cRuntimeError("%s: exactly one of \"qfi\" and \"dscpAsQfi\" must be given", what);
     if (entry->containsKey("filter")) {
-        rule.filter = std::make_unique<inet::PacketFilter>();
-        configurePacketFilter(*rule.filter, entry->get("filter").stringValue());
+        auto filter = std::make_unique<HeaderPacketFilter>();
+        configurePacketFilter(*filter, entry->get("filter").stringValue());
+        rule.filter = std::move(filter);
     }
     rules_.push_back(std::move(rule));
 }

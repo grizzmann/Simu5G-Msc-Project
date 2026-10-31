@@ -1,0 +1,60 @@
+%description:
+An unindexed header name selects the first dissected chunk, like index zero.
+Ethernet's header and FCS share one protocol key, so multimap::find can select
+the FCS instead. Check protocol and class names, packet-member syntax, explicit
+indices (including the FCS), absence checks, and name-pattern matching. The
+module test EthernetSessionQosRuleFields exercises both real classification sites.
+
+%includes:
+#include "SchedulerTestUtil.h"
+#include "simu5g/common/HeaderPacketFilter.h"
+#include <inet/common/ProtocolTag_m.h>
+#include <inet/common/packet/chunk/ByteCountChunk.h>
+#include <inet/linklayer/ethernet/common/EthernetMacHeader_m.h>
+
+%activity:
+using namespace inet;
+simu5g::unittest::Checker check;
+Packet packet("ethernet-probe");
+auto header = makeShared<EthernetMacHeader>();
+header->setDest(MacAddress("02-00-00-00-00-01"));
+header->setSrc(MacAddress("02-00-00-00-00-02"));
+header->setTypeOrLength(0x86F0); // unregistered payload protocol
+packet.insertAtBack(header);
+packet.insertAtBack(makeShared<ByteCountChunk>(B(100)));
+auto fcs = makeShared<EthernetFcs>();
+fcs->setFcs(123);
+packet.insertAtBack(fcs);
+packet.addTag<PacketProtocolTag>()->setProtocol(&Protocol::ethernetMac);
+
+const char *expressions[] = {
+    "ethernetmac.dest.str() == \"02-00-00-00-00-01\"",
+    "ethernetmac[0].src.str() == \"02-00-00-00-00-02\"",
+    "ethernetmac[1].fcs == 123",
+    "EthernetMacHeader.dest.getInt() == 0x020000000001",
+    "EthernetMacHeader[0].typeOrLength == 0x86F0",
+    "EthernetFcs.fcs == 123",
+    "pk.ethernetmac.dest.str() == \"02-00-00-00-00-01\"",
+    "pk.ethernetmac[1].fcs == 123",
+    "pk.EthernetMacHeader.src.getInt() == 0x020000000002",
+    "has(ethernetmac) && has(EthernetMacHeader) && !has(ieee8021qctag)",
+    "!has(ethernetmac[2]) && !has(EthernetMacHeader[1])",
+    "!has(pk.ieee8021qctag) && !has(pk.Ieee8021qTagEpdHeader)",
+};
+for (const char *expression : expressions) {
+    simu5g::HeaderPacketFilter filter;
+    filter.setExpression(expression);
+    check.check(expression, filter.matches(&packet));
+}
+simu5g::HeaderPacketFilter pattern;
+simu5g::configurePacketFilter(pattern, "ethernet-*");
+check.check("packet-name pattern", pattern.matches(&packet));
+simu5g::configurePacketFilter(pattern, "other-*");
+check.check("packet-name nonmatch", !pattern.matches(&packet));
+check.summary();
+
+%contains: stdout
+modelchecks=14 modelfailures=0
+
+%not-contains: stdout
+FAILED

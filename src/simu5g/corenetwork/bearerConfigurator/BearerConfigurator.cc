@@ -15,6 +15,7 @@
 #include <inet/networklayer/common/L3AddressResolver.h>
 
 #include "simu5g/common/InitStages.h"
+#include "simu5g/common/HeaderPacketFilter.h"
 #include "simu5g/common/QfiRuleSet.h"
 #include "simu5g/corenetwork/bearerConfigurator/BearerConfigurator.h"
 
@@ -674,7 +675,7 @@ void BearerConfigurator::parseDrbDefinitions(const char *paramName, bool onDeman
             ab.onDemand = onDemand;
             ab.rohcByPolicy = rohcByPolicy;
             for (const std::string& spec : drb.filters) {
-                auto filter = std::make_unique<inet::PacketFilter>();
+                auto filter = std::make_unique<HeaderPacketFilter>();
                 configurePacketFilter(*filter, spec.c_str());
                 ab.filters.push_back(std::move(filter));
             }
