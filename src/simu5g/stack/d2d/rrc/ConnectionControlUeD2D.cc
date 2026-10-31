@@ -49,7 +49,8 @@ void ConnectionControlUeD2D::bearerReleased(DrbKey bearer)
     for (MacNodeId ownId : {nodeId_, otherId}) {
         if (ownId == NODEID_NONE)
             continue;
-        auto pair = std::minmax(ownId, bearer.getNodeId());
+        const MacNodeId peerId = bearer.getNodeId();
+        auto pair = std::minmax(ownId, peerId);
         if (d2dBinder_->sidelinkDrbIdPool({pair.first, pair.second}).erase(bearer.getDrbId()) != 0)
             EV << "ConnectionControlUeD2D::bearerReleased - DRB " << bearer.getDrbId() << " of the sidelink node pair ("
                << pair.first << ", " << pair.second << ") is free again" << endl;
