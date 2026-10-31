@@ -58,6 +58,10 @@ void LteHarqBufferRx::insertPdu(Codeword cw, inet::Packet *pkt)
         return;
     }
     unsigned char acid = uInfo->getAcid();
+    if (acid >= numHarqProcesses_)
+        throw cRuntimeError("H-ARQ RX: PDU from node %d uses process %d, but %s has only %d processes; "
+                "both ends of a link must use the same harqProcesses",
+                num(srcId), (int)acid, macOwner_->getFullPath().c_str(), numHarqProcesses_);
     processes_[acid]->insertPdu(cw, pkt);
     // debug output
     EV << "H-ARQ RX: new PDU (id " << pdu->getId()

@@ -10,6 +10,7 @@
 // and cannot be removed from it.
 //
 
+#include <algorithm>
 #include <string>
 
 #include <inet/common/ModuleAccess.h>
@@ -106,6 +107,14 @@ void LteMacEnb::deleteQueues(MacNodeId nodeId)
 
     // remove pending RAC requests
     enbSchedulerUl_->removePendingRac(nodeId);
+    for (auto& [preamble, requests] : pendingRacRequests_) {
+        requests.erase(std::remove_if(requests.begin(), requests.end(), [&](Packet *pkt) {
+            if (pkt->getTag<UserControlInfo>()->getSourceId() != nodeId)
+                return false;
+            delete pkt;
+            return true;
+        }), requests.end());
+    }
 }
 
 void LteMacEnb::initialize(int stage)
@@ -415,6 +424,15 @@ void LteMacEnb::resolveRacCollisions()
        << pendingRacRequests_.size() << " preamble groups" << endl;
 
     for (auto& [preamble, pkts] : pendingRacRequests_) {
+        // Ignore departed users before counting contenders: their request must
+        // neither recreate scheduler state nor collide with an attached UE.
+        pkts.erase(std::remove_if(pkts.begin(), pkts.end(), [&](Packet *pkt) {
+            const MacNodeId ueId = pkt->getTag<UserControlInfo>()->getSourceId();
+            if (binder_->nodeExists(ueId) && binder_->getServingNode(ueId) == nodeId_)
+                return false;
+            delete pkt;
+            return true;
+        }), pkts.end());
         bool collision = (pkts.size() > 1);
 
         if (collision) {
@@ -571,6 +589,7 @@ void LteMacEnb::macPduMake(MacCid cid)
             else {
                 // FIXME: possible memory leak
                 LteMacBase *destMac = binder_->getMacFromMacNodeId(destId);
+                checkHarqProcessesMatch(destMac);
                 LteHarqBufferTx *hb = new LteHarqBufferTx(binder_, harqProcesses_, this, destMac);
                 harqTxBuffers[destId] = hb;
                 txBuf = hb;
@@ -818,6 +837,7 @@ void LteMacEnb::handleSelfMessage()
 
         // perform Downlink scheduling
         scheduleListDl_ = enbSchedulerDl_->schedule();
+        recordDlSlot();
 
         // requests SDUs to the RLC layer
         macSduRequest();
@@ -968,6 +988,67 @@ unsigned int LteMacEnb::getDlPrevBandStatus(Band b)
 {
     unsigned int i = enbSchedulerDl_->getInterferingBlocks(MAIN_PLANE, MACRO, b);
     return i;
+}
+
+void LteMacEnb::recordDlSlot()
+{
+    if (!binder_->keepsInterferenceHistory())
+        return;
+    if (dlBandSlot_.empty()) {
+        dlSlotEpoch_ = NOW - SimTime(ttiPeriod_);
+        dlBandSlot_.assign(cellInfo_->getNumBands(), ttiPeriod_);
+        dlLongestSlot_ = ttiPeriod_;
+        for (const auto& [carrierFrequency, carrierInfo] : cellInfo_->getCarrierInfoMap()) {
+            const simtime_t slot = binder_->getSlotDurationFromNumerologyIndex(carrierInfo.numerologyIndex);
+            for (unsigned int b = carrierInfo.firstBand; b < carrierInfo.firstBand + carrierInfo.numBands && b < dlBandSlot_.size(); b++)
+                dlBandSlot_[b] = slot;
+            dlLongestSlot_ = std::max(dlLongestSlot_, slot);
+        }
+    }
+    // schedule() has just moved the allocation of the slot that started at
+    // dlSlotStart_ to the previous-TTI status
+    if (dlSlotStart_ >= SIMTIME_ZERO) {
+        DlSlotRecord record;
+        record.start = dlSlotStart_;
+        record.blocks.resize(cellInfo_->getNumBands());
+        for (Band b = 0; b < record.blocks.size(); b++)
+            record.blocks[b] = getDlPrevBandStatus(b);
+        dlSlotHistory_.push_back(std::move(record));
+    }
+    dlSlotStart_ = NOW;
+    const simtime_t oldest = NOW - binder_->getInterferenceHistoryHorizon();
+    while (!dlSlotHistory_.empty() && dlSlotHistory_.front().start + dlLongestSlot_ < oldest)
+        dlSlotHistory_.pop_front();
+}
+
+double LteMacEnb::getDlBandOccupancy(Band b, simtime_t from, simtime_t to)
+{
+    // A longer-slot carrier is scheduled only on its own slot boundaries.
+    // The allocator can retain its nonzero status at intermediate MAC TTIs;
+    // those snapshots must not become additional full-duration emissions.
+    const simtime_t slot = b < dlBandSlot_.size() ? dlBandSlot_[b] : ttiPeriod_;
+    const simtime_t length = to - from;
+    double occupancy = 0;
+    auto add = [&](simtime_t start, unsigned int blocks) {
+        if (blocks == 0 || (start - dlSlotEpoch_).raw() % slot.raw() != 0)
+            return;
+        if (length == SIMTIME_ZERO) {
+            if (start <= from && from < start + slot)
+                occupancy = 1;
+            return;
+        }
+        const simtime_t overlap = std::min(to, start + slot) - std::max(from, start);
+        if (overlap > SIMTIME_ZERO)
+            occupancy += overlap / length;
+    };
+    // the slots, in order of start, that end after from and start by to
+    auto it = std::partition_point(dlSlotHistory_.begin(), dlSlotHistory_.end(),
+            [&](const DlSlotRecord& record) { return record.start + slot <= from; });
+    for (; it != dlSlotHistory_.end() && it->start <= to; ++it)
+        add(it->start, b < it->blocks.size() ? it->blocks[b] : 0);
+    if (dlSlotStart_ >= SIMTIME_ZERO && dlSlotStart_ <= to)
+        add(dlSlotStart_, getDlBandStatus(b));
+    return occupancy;
 }
 
 double LteMacEnb::getUtilization(Direction dir)

@@ -1,0 +1,276 @@
+%description:
+Runtime NTN budgets with heterogeneous endpoint gains, shared shadowing and
+fading, actual mobility-to-Doppler wiring, and measured direct DL, feedback
+UL and broadcast flight times. Expected budgets and ranges are calculated
+independently from sphere-embedded endpoint coordinates.
+
+%file: NtnRuntime.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+import simu5g.stack.phy.channelmodel.NtnChannelModel;
+import simu5g.stack.phy.PhyEnb;
+import simu5g.stack.phy.PhyUe;
+
+simple ProbeModel extends NtnChannelModel { @class(ProbeModel); }
+simple ProbeEnb extends PhyEnb { @class(ProbeEnb); }
+simple ProbeUe extends PhyUe { @class(ProbeUe); }
+simple Checker { @class(Checker); }
+network NtnRuntimeNetwork extends NrSessionTestNetwork
+{
+    submodules:
+        checker: Checker;
+}
+
+%file: NtnRuntime.cc
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <string>
+#include "simu5g/stack/phy/channelmodel/NtnChannelModel.h"
+#include "simu5g/stack/phy/PhyEnb.h"
+#include "simu5g/stack/phy/PhyUe.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+using inet::Coord;
+
+namespace NtnRuntime {
+static std::map<std::string, int> arrivals;
+static double range(const Coord& a, const Coord& b)
+{
+    const double R = 6371000;
+    const double theta = std::hypot(a.x - b.x, a.y - b.y) / R;
+    const double radius = R + std::fabs(a.z - b.z);
+    return std::hypot(radius * std::sin(theta), radius * std::cos(theta) - R);
+}
+static void equal(const char *what, double actual, double expected, double tolerance = 1e-8)
+{
+    if (!std::isfinite(actual) || std::fabs(actual - expected) > tolerance)
+        throw cRuntimeError("%s: actual %.17g expected %.17g", what, actual, expected);
+}
+static bool receiveProbe(cMessage *msg)
+{
+    if (std::string(msg->getName()).find("ntn-flight-") != 0)
+        return false;
+    auto *frame = check_and_cast<LteAirFrame *>(msg);
+    equal("actual flight time", (simTime() - frame->getSendingTime() - frame->getDuration()).dbl(),
+            frame->getTimestamp().dbl(), 2e-12);
+    ++arrivals[msg->getName()];
+    delete msg;
+    return true;
+}
+template<typename P> static LteAirFrame *makeProbe(P *sender, PhyBase *receiver, const char *name, bool broadcast)
+{
+    auto *frame = new LteAirFrame(name);
+    frame->setDuration(SimTime(0.001));
+    frame->setTimestamp(SimTime(range(sender->getCoord(), receiver->getCoord()) / SPEED_OF_LIGHT));
+    auto *info = new UserControlInfo;
+    info->setSourceId(sender->getMacNodeId());
+    info->setDestId(receiver->getMacNodeId());
+    info->setDirection(getNodeTypeById(sender->getMacNodeId()) == NODEB ? DL : UL);
+    info->setFrameType(broadcast ? BEACONPKT : FEEDBACKPKT);
+    info->setCarrierFrequency(GHz(2));
+    info->setCoord(sender->getCoord());
+    frame->setControlInfo(info);
+    return frame;
+}
+class ProbeEnb : public PhyEnb
+{
+  public:
+    void probe(PhyBase *receiver, const char *name, bool broadcast)
+    {
+        Enter_Method_Silent();
+        auto *frame = makeProbe(this, receiver, name, broadcast);
+        if (broadcast) sendBroadcast(frame); else sendUnicast(frame);
+    }
+  protected:
+    void handleAirFrame(cMessage *msg) override
+    { if (!receiveProbe(msg)) PhyEnb::handleAirFrame(msg); }
+};
+Define_Module(ProbeEnb);
+class ProbeUe : public PhyUe
+{
+  public:
+    void probe(PhyBase *receiver, const char *name)
+    { Enter_Method_Silent(); sendUnicast(makeProbe(this, receiver, name, false)); }
+  protected:
+    void handleAirFrame(cMessage *msg) override
+    { if (!receiveProbe(msg)) PhyUe::handleAirFrame(msg); }
+};
+Define_Module(ProbeUe);
+class ProbeModel : public NtnChannelModel
+{
+  public:
+    using NtnChannelModel::linkFor;
+    using NtnChannelModel::computeFadingSpeed;
+    void fading(bool value) { fading_ = value; }
+    void shadow(bool value) { shadowing_ = value; }
+    void clearShadow() { ntnShadowing_.clear(); }
+    void paper(bool value) { satelliteDoppler_ = value; ntnDopplerPhase_.clear(); }
+    void delay(bool value) { ntnPropagationDelay_ = value; }
+    Coord jakesPhase(const RadioLink& link)
+    {
+        Coord phase;
+        if (!computeJakesPhase(link, 0, phase))
+            throw cRuntimeError("No Jakes phase");
+        return phase;
+    }
+    RadioLink interferenceLink(MacNodeId ue, Coord position)
+    { return cellularLink(ue, UL, position, false); }
+};
+Define_Module(ProbeModel);
+class Checker : public cSimpleModule
+{
+  public:
+    Checker() : cSimpleModule(1024 * 1024) {}
+    void activity() override
+    {
+        auto *net = getSystemModule();
+        auto *sat = check_and_cast<ProbeEnb *>(net->getModuleByPath("gnb.cellularNic.phy"));
+        auto *ue = check_and_cast<ProbeUe *>(net->getModuleByPath("ue[0].cellularNic.nrPhy"));
+        auto *cq = check_and_cast<ProbeModel *>(sat->getChannelModel(GHz(2)));
+        auto *rx = check_and_cast<ProbeModel *>(ue->getChannelModel(GHz(2)));
+        const auto sid = sat->getMacNodeId(), uid = ue->getMacNodeId();
+        if (cq->par("ntnLos").stdstringValue() != "los" || cq->par("satelliteDoppler").boolValue()
+                || !cq->par("ntnPropagationDelay").boolValue())
+            throw cRuntimeError("Unexpected NTN default modeling policy");
+        RadioLink flight;
+        flight.txIsBaseStation = true;
+        flight.txCoord = Coord(0, 0, 600000);
+        flight.rxCoord = Coord::ZERO;
+        equal("zenith delay", cq->getPropagationDelay(flight).dbl(), 600000. / SPEED_OF_LIGHT, 2e-12);
+        flight.rxCoord.x = 1760892.0991237287;
+        equal("10-degree delay", cq->getPropagationDelay(flight).dbl(), 0.006443242007472443, 2e-12);
+        cq->delay(false);
+        equal("explicit zero-delay control", cq->getPropagationDelay(flight).dbl(), 0);
+        cq->delay(true);
+        flight.txCoord.z = 25;
+        equal("terrestrial delay control", cq->getPropagationDelay(flight).dbl(), 0);
+        auto info = [&](bool cqi, Direction dir = DL) {
+            UserControlInfo ci;
+            ci.setDirection(dir);
+            ci.setCarrierFrequency(GHz(2));
+            ci.setTxPower(dir == DL ? 46 : 26);
+            ci.setSourceId(cqi || dir == UL ? uid : sid);
+            ci.setDestId(cqi || dir == UL ? sid : uid);
+            ci.setFrameType(cqi ? FEEDBACKPKT : BEACONPKT);
+            ci.setCoord(cqi || dir == UL ? ue->getCoord() : sat->getCoord());
+            return ci;
+        };
+        auto cqi = info(true), reception = info(false), uplink = info(true, UL);
+        const double loss = 32.45 + 20 * std::log10(2.) + 20 * std::log10(range(ue->getCoord(), sat->getCoord()));
+        const double expected = 46 + 40 + 3 - 2 - loss;
+        equal("heterogeneous CQI budget", cq->getRSRP(nullptr, &cqi).at(0), expected);
+        equal("heterogeneous reception budget", rx->getRSRP(nullptr, &reception).at(0), expected);
+        equal("heterogeneous UL budget", cq->getRSRP(nullptr, &uplink).at(0), 26 + 40 + 3 - 2 - loss);
+        equal("CQI SINR", cq->getSINR(nullptr, &cqi).at(0), expected - (-104.5 + 7));
+        equal("reception SINR", rx->getSINR(nullptr, &reception).at(0), expected - (-104.5 + 7));
+        RadioLink interference = cq->interferenceLink(uid, ue->getCoord());
+        cq->configureAntennaGains(interference);
+        equal("interference physical gain sum", interference.txAntennaGain + interference.rxAntennaGain, 43);
+        equal("pure propagation attenuation", cq->getAttenuation(interference), loss);
+
+        // One normalized SF realization is used with the same LOS-dependent
+        // sigma by CQI and reception. Check the full received-power path.
+        cq->shadow(true); rx->shadow(true);
+        equal("shared shadowing", cq->getRSRP(nullptr, &cqi).at(0), rx->getRSRP(nullptr, &reception).at(0));
+        equal("reciprocal large-scale shadowing", cq->getRSRP(nullptr, &uplink).at(0),
+                rx->getRSRP(nullptr, &reception).at(0) - 20);
+        double sum = 0, sumSquares = 0;
+        RadioLink shadowLink = rx->linkFor(&reception);
+        for (int i = 0; i < 4096; ++i) {
+            rx->clearShadow();
+            const double sf = rx->getAttenuation(shadowLink) - loss;
+            sum += sf; sumSquares += sf * sf;
+        }
+        // TR 38.811 v15.4.0 table 6.6.2-2: Urban S-band LOS sigma=4 dB.
+        const double mean = sum / 4096;
+        equal("SF marginal mean", mean, 0, 0.3);
+        equal("SF marginal variance", sumSquares / 4096 - mean * mean, 16, 2);
+        cq->shadow(false); rx->shadow(false);
+
+        cq->fading(true); rx->fading(true);
+        RadioLink link = cq->linkFor(&cqi);
+        equal("reported UE speed in compensated mode", cq->computeFadingSpeed(link, 9999), 30);
+        equal("shared initial fading", cq->getRSRP(nullptr, &cqi).at(0), rx->getRSRP(nullptr, &reception).at(0));
+        // TR 38.811 section 6.8.1 for the UE motion: (fc / c) times the UE
+        // displacement integrated from its reported velocity, (30, 0, 0) m/s
+        const Coord before = rx->jakesPhase(rx->linkFor(&reception));
+        equal("CQI and reception phase", cq->jakesPhase(link).x, before.x, 0);
+        wait(0.005);
+        cqi = info(true); reception = info(false);
+        equal("shared fading after phase advance", rx->getRSRP(nullptr, &reception).at(0), cq->getRSRP(nullptr, &cqi).at(0));
+        const Coord after = rx->jakesPhase(rx->linkFor(&reception));
+        equal("UE displacement phase along track", after.x - before.x, 0.005 * 30 * 2e9 / SPEED_OF_LIGHT);
+        equal("UE displacement phase across track", after.y - before.y, 0);
+
+        // Exercise the actual reported satellite velocity through the runtime
+        // hook, against a numerical derivative of independent ECEF ranges.
+        cq->paper(true); rx->paper(true);
+        link = cq->linkFor(&cqi);
+        const Coord a = link.rxCoord, b = link.txCoord;
+        const Coord va(30, 0, 0), vb(6910.888225, 0, 0);
+        auto distance = [&](double t) { return range(a + va*t, b + vb*t); };
+        const double dt = 0.01;
+        const double radial = std::fabs((distance(-2*dt) - 8*distance(-dt) + 8*distance(dt) - distance(2*dt)) / (12*dt));
+        equal("satellite Doppler mobility wiring", cq->computeFadingSpeed(link, 9999), radial, 1e-5);
+        equal("paper-mode shared fading", cq->getRSRP(nullptr, &cqi).at(0), rx->getRSRP(nullptr, &reception).at(0));
+
+        sat->probe(ue, "ntn-flight-dl", false);
+        ue->probe(sat, "ntn-flight-feedback");
+        sat->probe(ue, "ntn-flight-beacon", true);
+        wait(0.02);
+        for (const char *name : {"ntn-flight-dl", "ntn-flight-feedback", "ntn-flight-beacon"})
+            equal(name, arrivals[name], 1);
+        std::cout << "NTN runtime: budgets, gains, shadowing, fading, Doppler wiring and all flight paths PASS" << std::endl;
+    }
+};
+Define_Module(Checker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = NtnRuntimeNetwork
+sim-time-limit = 0.03s
+*.gnb.cellularNic.channelModelType = "ProbeModel"
+*.ue[*].cellularNic.nrChannelModelType = "ProbeModel"
+*.gnb.cellularNic.phy.typename = "ProbeEnb"
+*.ue[*].cellularNic.nrPhy.typename = "ProbeUe"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.carrierAggregation.componentCarrier[0].numBands = 1
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.gnb.mobility.typename = "LinearMobility"
+*.gnb.mobility.initialX = -69108.88225m
+*.gnb.mobility.initialY = 5km
+*.gnb.mobility.initialZ = 600km
+*.gnb.mobility.speed = 6910.888225mps
+*.gnb.mobility.initialMovementHeading = 0deg
+*.gnb.mobility.updateInterval = 1ms
+*.ue[*].mobility.typename = "LinearMobility"
+*.ue[*].mobility.initialX = 20km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+*.ue[*].mobility.speed = 30mps
+*.ue[*].mobility.initialMovementHeading = 0deg
+*.ue[*].mobility.updateInterval = 1ms
+**.mobility.constraintAreaMinX = -200km
+**.mobility.constraintAreaMaxX = 200km
+**.mobility.constraintAreaMaxY = 200km
+**.mobility.constraintAreaMaxZ = 1000km
+*.channelControl.carrierFrequency = 2GHz
+*.channelControl.pMax = 100000mW
+*.channelControl.sat = -150dBm
+*.channelControl.alpha = 2
+*.gnb.cellularNic.channelModel[*].antennaGainSatellite = 40dBi
+*.ue[*].cellularNic.nrChannelModel[*].antennaGainSatellite = 2dBi
+*.ue[*].cellularNic.nrChannelModel[*].antennaGainUeSatellite = 3dBi
+*.gnb.cellularNic.channelModel[*].antennaGainUeSatellite = 17dBi
+**.shadowing = false
+**.fading = false
+**.downlinkInterference = false
+**.uplinkInterference = false
+**.numBands = 1
+include ../../lib/defaults.ini
+
+%contains: stdout
+NTN runtime: budgets, gains, shadowing, fading, Doppler wiring and all flight paths PASS

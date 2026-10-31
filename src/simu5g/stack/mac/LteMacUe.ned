@@ -34,5 +34,14 @@ module LteMacUe extends LteMacBase
         int racBackoffMax = default(20);       // Max random backoff (TTIs) after failed RAC (0 = no backoff, instant retry)
         int raResponseWindow = default(3);     // ra-ResponseWindow: TTIs to wait before retrying RAC
         int retxBsrTimer = default(40);        // retxBSR-Timer: BSR retransmission timer (TTIs; 0 = disabled)
+        // periodicBSR-Timer (TS 36.321 and TS 38.321, 5.4.5; NR RRC values, TS 38.331
+        // BSR-Config, from sf1 to sf2560, i.e. 1 ms to 2560 ms, or infinity). It is
+        // (re)started whenever this MAC appends a BSR to a PDU or builds a BSR-only PDU
+        // (not by the D2D standalone BSR); when it expires a Periodic BSR is triggered,
+        // which goes out with the next new transmission: it requests no RAC by itself.
+        // It keeps the eNB/gNB informed of data that arrives while the UE is being
+        // served for an earlier report. Counted in TTIs, rounded up. 0s means infinity:
+        // the historical behaviour, in which a BSR is triggered only by a won RAC.
+        double periodicBsrTimer @unit(s) = default(0s);
 }
 

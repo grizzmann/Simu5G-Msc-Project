@@ -1,0 +1,78 @@
+%description:
+Reject an ANISOTROPIC NTN platform antenna during initialization also when
+the UE precedes the platform in the network. With dynamicCellAssociation, the
+UE's initial cell scan evaluates its link to the platform in
+INITSTAGE_SIMU5G_PHYSICAL_LAYER, the stage in which the platform's PHY sets
+its txDirection member; with the UE first, the member still held its OMNI
+default, so the scan accepted the platform and the error came only from the
+first link evaluation by the platform's own channel model, during the run.
+The check now reads the PHY's txDirection parameter. The run ends before any
+frame can be received (the one-way flight time exceeds 2 ms), and stderr must
+report the rejection during network initialization.
+
+%file: NtnUeFirstNetwork.ned
+import inet.networklayer.configurator.ipv4.Ipv4NetworkConfigurator;
+import inet.node.ethernet.Eth10G;
+import inet.node.inet.Router;
+import inet.node.inet.StandardHost;
+import simu5g.common.binder.Binder;
+import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
+import simu5g.nodes.NrUe;
+import simu5g.nodes.Upf;
+import simu5g.nodes.gNodeB;
+import simu5g.world.radio.LteChannelControl;
+
+// lib's NrSessionTestNetwork with the UEs declared before the gNodeB, so that
+// they initialize first in every stage
+network NtnUeFirstNetwork
+{
+    parameters:
+        int numUe = default(1);
+        **.cellularNic.hasSdap = default(true);
+    submodules:
+        channelControl: LteChannelControl;
+        configurator: Ipv4NetworkConfigurator;
+        binder: Binder;
+        coreControl: CoreControl;
+        bearerConfigurator: BearerConfigurator;
+        carrierAggregation: CarrierAggregation;
+        ue[numUe]: NrUe;
+        server: StandardHost;
+        router: Router;
+        upf: Upf;
+        gnb: gNodeB;
+    connections:
+        server.pppg++ <--> Eth10G <--> router.pppg++;
+        router.pppg++ <--> Eth10G <--> upf.dnPppg;
+        upf.pppg++ <--> Eth10G <--> gnb.ppp;
+}
+
+%inifile: omnetpp.ini
+[General]
+network = NtnUeFirstNetwork
+sim-time-limit = 1ms
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+**.dynamicCellAssociation = true
+*.gnb.cellularNic.phy.txDirection = "ANISOTROPIC"
+*.gnb.mobility.initialX = 0m
+*.gnb.mobility.initialY = 0m
+*.gnb.mobility.initialZ = 600km
+*.ue[*].mobility.initialX = 20km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+**.mobility.constraintAreaMaxX = 2000km
+**.mobility.constraintAreaMaxZ = 1000km
+**.shadowing = false
+**.fading = false
+include ../../lib/defaults.ini
+
+%exitcode: 1
+
+%contains-regex: stderr
+NtnChannelModel: base station [0-9]+ is above satelliteAltitudeThreshold, i\.e\. an NTN platform, but its transmit antenna is ANISOTROPIC[^\n]* during network initialization

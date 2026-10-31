@@ -1,0 +1,197 @@
+%description:
+NTN links without a UE identity, with shadowing on. A coordinate-only caller
+of StochasticChannelModel::getAttenuation(nodeId, dir, coord, cqiDl) passes
+NODEID_NONE; such a link belongs to no UE, so its LOS state and normalized
+shadowing deviate stay in the channel model that evaluates it (the platform's
+for UL, the UE's for DL), which also gives its terminal antenna gain. It used
+to fail with "NtnChannelModel: UE 0 not found". The state of the real UE's link
+to the same platform must remain UE-owned, shared by both ends, and untouched
+by the id-less evaluations.
+
+Expected losses are computed independently: FSPL (TR 38.811 v15.4.0
+eq. 6.6-2) over the slant range between sphere-embedded endpoints (6371 km
+Earth radius, section 6.3; arc separation 20 km, platform 600 km up), plus
+sigma_SF * z, with sigma_SF = 4 dB (table 6.6.2-2, urban, S band, LOS) and z
+the deviate the owning model stores. A LOS link has no clutter loss
+(section 6.6.2); scintillation and atmospheric absorption are off.
+
+%file: NtnLinkWithoutUeId.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+import simu5g.stack.phy.channelmodel.NtnChannelModel;
+
+simple NoIdProbeModel extends NtnChannelModel { @class(NoIdProbeModel); }
+simple NoIdChecker { @class(NoIdChecker); }
+network NtnLinkWithoutUeIdNetwork extends NrSessionTestNetwork
+{
+    submodules:
+        checker: NoIdChecker;
+}
+
+%file: NtnLinkWithoutUeId.cc
+#include <cmath>
+#include <iostream>
+#include "simu5g/stack/phy/channelmodel/NtnChannelModel.h"
+#include "simu5g/stack/phy/PhyBase.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+using inet::Coord;
+
+namespace NtnLinkWithoutUeId {
+
+// read access to the per-link state of the channel model
+class NoIdProbeModel : public NtnChannelModel
+{
+  public:
+    using StochasticChannelModel::cellularLink;
+    bool hasDeviate(const LinkKey& key) const { return ntnShadowing_.count(key) != 0; }
+    double deviate(const LinkKey& key) const { return ntnShadowing_.at(key).second; }
+    size_t numDeviates() const { return ntnShadowing_.size(); }
+    bool hasLosState(const LinkKey& key) const { return ntnLosState_.count(key) != 0; }
+    size_t numLosStates() const { return ntnLosState_.size(); }
+};
+Define_Module(NoIdProbeModel);
+
+static void require(bool condition, const char *what)
+{
+    if (!condition)
+        throw cRuntimeError("NtnLinkWithoutUeId: %s", what);
+}
+
+static void expectEqual(const char *what, double actual, double expected, double tolerance)
+{
+    std::cout << "NtnLinkWithoutUeId: " << what << " = " << actual << " dB" << std::endl;
+    if (!std::isfinite(actual) || std::fabs(actual - expected) > tolerance)
+        throw cRuntimeError("NtnLinkWithoutUeId: %s: actual %.17g, expected %.17g", what, actual, expected);
+}
+
+// Distance from a ground point to a platform at height h above the point at
+// surface (arc) distance s from it, on a sphere of radius 6371 km
+static double slantRange(double s, double h)
+{
+    const double R = 6371e3, theta = s / R;
+    // the ground point at (0, R), the platform at (R+h) (sin theta, cos theta)
+    return std::hypot((R + h) * std::sin(theta), (R + h) * std::cos(theta) - R);
+}
+
+class NoIdChecker : public cSimpleModule
+{
+  protected:
+    void initialize() override { scheduleAt(SIMTIME_ZERO, new cMessage("check")); }
+    void handleMessage(cMessage *msg) override;
+};
+Define_Module(NoIdChecker);
+
+void NoIdChecker::handleMessage(cMessage *msg)
+{
+    delete msg;
+    auto *net = getSystemModule();
+    auto *bsPhy = check_and_cast<PhyBase *>(net->getModuleByPath("gnb.cellularNic.phy"));
+    auto *uePhy = check_and_cast<PhyBase *>(net->getModuleByPath("ue[0].cellularNic.nrPhy"));
+    auto *bsModel = check_and_cast<NoIdProbeModel *>(bsPhy->getChannelModel(GHz(2)));
+    auto *ueModel = check_and_cast<NoIdProbeModel *>(uePhy->getChannelModel(GHz(2)));
+    // the coordinate-only overload of the base class
+    StochasticChannelModel& bs = *bsModel;
+    StochasticChannelModel& ue = *ueModel;
+    const MacNodeId bsId = bsPhy->getMacNodeId(), ueId = uePhy->getMacNodeId();
+    const Coord bsCoord = bsPhy->getCoord(), ueCoord = uePhy->getCoord();
+    require(bsCoord == Coord(0, 0, 600000) && ueCoord == Coord(20000, 0, 0), "unexpected node positions");
+
+    const double sigma = 4;
+    const double fspl = 32.45 + 20 * std::log10(2.) + 20 * std::log10(slantRange(20000, 600000));
+    const LinkKey realKey(ueId, bsId), noIdKey(NODEID_NONE, bsId);
+    for (auto *model : {bsModel, ueModel})
+        require(!model->hasDeviate(realKey) && !model->hasDeviate(noIdKey)
+                && !model->hasLosState(realKey) && !model->hasLosState(noIdKey),
+                "a link was evaluated before the check");
+
+    // the real UE's link, evaluated by the platform: its state is the UE's
+    const double real = bs.getAttenuation(ueId, UL, ueCoord, false);
+    require(ueModel->hasDeviate(realKey) && ueModel->hasLosState(realKey), "real link state is not at the UE");
+    require(!bsModel->hasDeviate(realKey) && !bsModel->hasLosState(realKey), "real link state is at the platform");
+    const double zReal = ueModel->deviate(realKey);
+    require(std::fabs(zReal) > 1e-6, "no shadowing drawn for the real link");
+    expectEqual("real UL", real, fspl + sigma * zReal, 1e-9);
+    expectEqual("real DL", ue.getAttenuation(ueId, DL, bsCoord, false), real, 0);
+
+    // no UE identity, UL at the platform: the platform keeps the state
+    const size_t ueDeviates = ueModel->numDeviates(), ueLosStates = ueModel->numLosStates();
+    const double noIdUl = bs.getAttenuation(NODEID_NONE, UL, ueCoord, false);
+    require(bsModel->hasDeviate(noIdKey) && bsModel->hasLosState(noIdKey), "id-less UL state is not at the platform");
+    require(ueModel->numDeviates() == ueDeviates && ueModel->numLosStates() == ueLosStates,
+            "id-less UL link changed the UE's state");
+    const double zNoIdBs = bsModel->deviate(noIdKey);
+    require(zNoIdBs != zReal, "id-less UL link took the real link's deviate");
+    expectEqual("id-less UL", noIdUl, fspl + sigma * zNoIdBs, 1e-9);
+    const size_t bsDeviates = bsModel->numDeviates();
+    expectEqual("id-less UL again", bs.getAttenuation(NODEID_NONE, UL, ueCoord, false), noIdUl, 0);
+    require(bsModel->numDeviates() == bsDeviates && bsModel->deviate(noIdKey) == zNoIdBs,
+            "id-less UL deviate redrawn without movement");
+
+    // no UE identity, DL at the UE (platform found by position): the UE's model
+    // keeps it, apart from the real link's state
+    const size_t bsLosStates = bsModel->numLosStates();
+    const double noIdDl = ue.getAttenuation(NODEID_NONE, DL, bsCoord, false);
+    require(ueModel->hasDeviate(noIdKey) && ueModel->hasLosState(noIdKey), "id-less DL state is not at the UE");
+    require(bsModel->numDeviates() == bsDeviates && bsModel->numLosStates() == bsLosStates
+            && bsModel->deviate(noIdKey) == zNoIdBs, "id-less DL link changed the platform's state");
+    const double zNoIdUe = ueModel->deviate(noIdKey);
+    require(zNoIdUe != zNoIdBs && zNoIdUe != zReal, "id-less DL link reused another deviate");
+    expectEqual("id-less DL", noIdDl, fspl + sigma * zNoIdUe, 1e-9);
+
+    // the real link is unaffected
+    require(ueModel->deviate(realKey) == zReal, "real link deviate changed");
+    expectEqual("real UL after", bs.getAttenuation(ueId, UL, ueCoord, false), real, 0);
+    expectEqual("real DL after", ue.getAttenuation(ueId, DL, bsCoord, false), real, 0);
+
+    // antenna gains: the platform's satellite gain; the terminal gain of the
+    // UE for its own link, of the evaluating model for an id-less one
+    auto gains = [](NoIdProbeModel *model, MacNodeId id, Direction dir, const Coord& remote, double tx, double rx) {
+        RadioLink link = model->cellularLink(id, dir, remote, false);
+        model->configureAntennaGains(link);
+        if (link.txAntennaGain != tx || link.rxAntennaGain != rx)
+            throw cRuntimeError("NtnLinkWithoutUeId: gains of %s %s: %g/%g dBi, expected %g/%g dBi",
+                    id == NODEID_NONE ? "id-less" : "real", dir == UL ? "UL" : "DL",
+                    link.txAntennaGain, link.rxAntennaGain, tx, rx);
+    };
+    gains(bsModel, ueId, UL, ueCoord, 3, 30);
+    gains(bsModel, NODEID_NONE, UL, ueCoord, 7, 30);
+    gains(ueModel, ueId, DL, bsCoord, 30, 3);
+    gains(ueModel, NODEID_NONE, DL, bsCoord, 30, 3);
+
+    std::cout << "NtnLinkWithoutUeId: PASS" << std::endl;
+}
+
+} // namespace NtnLinkWithoutUeId
+
+%inifile: omnetpp.ini
+[General]
+network = NtnLinkWithoutUeIdNetwork
+sim-time-limit = 1ms
+*.gnb.cellularNic.channelModelType = "NoIdProbeModel"
+*.ue[*].cellularNic.nrChannelModelType = "NoIdProbeModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.gnb.mobility.initialX = 0m
+*.gnb.mobility.initialY = 0m
+*.gnb.mobility.initialZ = 600km
+*.ue[*].mobility.initialX = 20km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+**.mobility.constraintAreaMaxX = 2000km
+**.mobility.constraintAreaMaxZ = 1000km
+*.gnb.cellularNic.channelModel[*].antennaGainSatellite = 30dBi
+*.gnb.cellularNic.channelModel[*].antennaGainUeSatellite = 7dBi
+*.ue[*].cellularNic.nrChannelModel[*].antennaGainSatellite = 20dBi
+*.ue[*].cellularNic.nrChannelModel[*].antennaGainUeSatellite = 3dBi
+**.ntnLos = "los"
+**.ntnScenario = "Urban"
+**.scintillationLoss = false
+**.zenithAtmosphericAttenuation = 0dB
+**.shadowing = true
+**.fading = false
+include ../../lib/defaults.ini
+
+%contains: stdout
+NtnLinkWithoutUeId: PASS

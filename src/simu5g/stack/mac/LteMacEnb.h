@@ -13,6 +13,8 @@
 #ifndef _LTE_LTEMACENB_H_
 #define _LTE_LTEMACENB_H_
 
+#include <deque>
+
 #include <inet/common/ModuleRefByPar.h>
 
 #include "simu5g/common/cellInfo/CellInfo.h"
@@ -81,6 +83,25 @@ class LteMacEnb : public LteMacBase
 
     /// DRB QoS map (DrbKey -> QoS profile), pushed by RRC (for QoS-aware scheduling)
     std::map<DrbKey, DrbQosProfile> drbQosMap_;
+
+    /// DL band occupation of the past slots (getDlPrevBandStatus() as of the end of
+    /// each slot), oldest first, kept for Binder::getInterferenceHistoryHorizon()
+    struct DlSlotRecord {
+        simtime_t start;
+        std::vector<unsigned int> blocks;
+    };
+    std::deque<DlSlotRecord> dlSlotHistory_;
+    /// start of the slot whose DL allocation is current (negative before the first slot)
+    simtime_t dlSlotStart_ = -1;
+    /// Origin of this MAC's carrier slot grids, including a gNB created later
+    /// than time zero. Intermediate MAC TTIs are not new longer-carrier slots.
+    simtime_t dlSlotEpoch_;
+    /// for each cellwise band, the slot duration of the carrier that owns it: an
+    /// allocation on a carrier with a lower numerology than the cell's highest stays
+    /// on air for several MAC TTIs (filled by the first recordDlSlot())
+    std::vector<simtime_t> dlBandSlot_;
+    simtime_t dlLongestSlot_;
+    void recordDlSlot();
 
     /**
      * Reads MAC parameters for eNb and performs initialization.
@@ -306,6 +327,15 @@ class LteMacEnb : public LteMacBase
     // Get band occupation for this/previous TTI. Used for interference computation purposes.
     unsigned int getDlBandStatus(Band b);
     unsigned int getDlPrevBandStatus(Band b);
+
+    /*
+     * DL occupation of band b over an emission interval [from, to] of this eNB, for
+     * receivers with radio flight time: the fraction of the interval covered by the
+     * slots that used the band (current slot included). For from == to, 1 if the
+     * slot on air at that instant used the band, 0 otherwise. Slots no longer kept
+     * count as unused.
+     */
+    double getDlBandOccupancy(Band b, simtime_t from, simtime_t to);
 
     // Configuration push: RRC installs (or replaces) a bearer's QoS profile. MAC does
     // not author its own configuration; this is the only write path into the map.

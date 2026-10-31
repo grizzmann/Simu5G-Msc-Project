@@ -35,6 +35,12 @@ class StubUeMac : public LteMacUe
     using LteMacUe::computeUlBsrSize;
     using LteMacUe::computeUlBsrSizes;
     using LteMacUe::computeConnectionBacklog;
+    using LteMacUe::appendBsr;
+    using LteMacUe::periodicBsrTimerTtis;
+    using LteMacUe::tickPeriodicBsrTimer;
+
+    // what initialize() derives from the periodicBsrTimer parameter
+    void setPeriodicBsrTimerTtis(unsigned int ttis) { periodicBsrTimerStart_ = ttis; }
 
     StubUeMac()
     {

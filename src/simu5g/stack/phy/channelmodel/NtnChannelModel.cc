@@ -19,6 +19,7 @@
 
 #include "simu5g/common/binder/Binder.h"
 #include "simu5g/stack/phy/PhyBase.h"
+#include "simu5g/stack/phy/channelmodel/NodeMotionRegistry.h"
 
 namespace simu5g {
 
@@ -84,6 +85,7 @@ void NtnChannelModel::initialize(int stage)
         antennaGainSatellite_ = par("antennaGainSatellite");
         antennaGainUeSatellite_ = par("antennaGainUeSatellite");
         satelliteDoppler_ = par("satelliteDoppler");
+        ntnPropagationDelay_ = par("ntnPropagationDelay");
 
         const std::string ntnLos = par("ntnLos").stdstringValue();
         if (ntnLos == "dynamic")
@@ -106,13 +108,12 @@ void NtnChannelModel::initialize(int stage)
         if (par("zenithAtmosphericAttenuation").doubleValue() < 0)
             throw cRuntimeError("NtnChannelModel: zenithAtmosphericAttenuation cannot be negative");
 
-        WATCH(losElevation_);
         WATCH(ntnShadowing_);
 
-        // collect the velocities of the nodes from their mobility reports,
-        // starting with the initial ones of INITSTAGE_SINGLE_MOBILITY
-        if (satelliteDoppler_)
-            getSimulation()->getSystemModule()->subscribe(IMobility::mobilityStateChangedSignal, this);
+        // NTN links use the reported velocities with any motionSource; the
+        // base class has acquired the registry for motionSource "mobility"
+        if (nodeMotion_ == nullptr)
+            nodeMotion_ = NodeMotionRegistry::acquire();
     }
     else if (stage == INITSTAGE_SIMU5G_POSTLOCAL) {
         // the carrier frequency has just been set by ChannelModelBase::initialize(),
@@ -133,6 +134,10 @@ void NtnChannelModel::initialize(int stage)
                 tolerateMaxDistViolation_);
         ntnPathLoss_->configure(config);
 
+        // interference with flight time needs the emissions of the past slots
+        if (ntnPropagationDelay_)
+            binder_->enableInterferenceHistory(true);
+
         const bool kaBand = ntnPathLoss_->getEffectiveBand() == Tr38811PathLossModel::KA_BAND;
         EV_INFO << "NtnChannelModel: carrier " << carrierFrequencyGHz_ << " GHz, NTN links use the TR 38.811 "
                 << (kaBand ? "Ka-band" : "S-band") << " tables of scenario " << par("ntnScenario").stdstringValue()
@@ -150,16 +155,6 @@ void NtnChannelModel::initialize(int stage)
                        "absorption PL_g, which TR 38.811 (table 6.10.1-1) marks mandatory in the Ka band; the reference "
                        "atmosphere of ITU-R P.676 gives a zenith attenuation of about 0.26 dB at 20 GHz and 0.24 dB at 30 GHz"
                     << endl;
-    }
-    else if (stage == inet::INITSTAGE_LAST && satelliteDoppler_) {
-        // A mobility model that moves along segments (RandomWaypointMobility
-        // and the other LineSegmentsMobilityBase models) reports its initial
-        // position before it has computed its first velocity, so the velocity
-        // recorded from that report is zero. Read the velocities again now that
-        // every mobility model is initialized: at t = 0 the read moves no model
-        // whose first change is not itself scheduled for t = 0.
-        for (auto& [node, motion] : nodeMotion_)
-            motion.velocity = motion.mobility->getCurrentVelocity();
     }
 }
 
@@ -186,9 +181,106 @@ RadioLink NtnChannelModel::linkFor(UserControlInfo *lteInfo)
 {
     RadioLink link = StochasticChannelModel::linkFor(lteInfo);
     // the channel state of an NTN link belongs to the (UE, platform) pair
-    if (isNtnLink(link))
+    if (isNtnLink(link)) {
+        // Initial candidate scans omit the destination in UserControlInfo, but
+        // the evaluating UE already has its actual PHY identity.
+        if (link.stateNodeId == NODEID_NONE && link.txIsBaseStation) {
+            link.stateNodeId = link.rxId = phy_->getMacNodeId();
+        }
         link.stateKey = LinkKey(link.stateNodeId, link.cellId);
+    }
     return link;
+}
+
+NtnChannelModel *NtnChannelModel::platformChannelModel(MacNodeId bsId)
+{
+    checkPlatform(bsId);
+    auto *phy = check_and_cast<PhyBase *>(binder_->getPhyByNodeId(bsId));
+    return check_and_cast<NtnChannelModel *>(phy->getChannelModel(carrierFrequency_));
+}
+
+void NtnChannelModel::checkLinkParameters(const LinkKey& key, NtnChannelModel *ue, NtnChannelModel *platform)
+{
+    if (checkedLinks_.count(key))
+        return;
+    // Propagation/state parameters describe one link, whereas antenna gains
+    // describe their physical endpoints and may legitimately differ by node.
+    for (const char *name : {"satelliteAltitudeThreshold", "ntnScenario", "ntnFrequencyBand", "ntnGeometry",
+            "ntnLos", "minElevationAngle", "maxSatelliteSlantDistance", "losElevationDecorrelation",
+            "correlationDistance", "useTorus", "interpolateElevationTables", "scintillationLoss",
+            "equatorialIonosphericScintillation", "zenithAtmosphericAttenuation", "shadowing",
+            "fading", "fadingType", "numFadingPaths", "delayRms", "motionSource", "satelliteDoppler", "ntnPropagationDelay",
+            "thermalNoise", "ueNoiseFigure", "bsNoiseFigure", "cableLoss"}) {
+        if (ue->par(name).str() != platform->par(name).str())
+            throw cRuntimeError("NtnChannelModel: inconsistent '%s' for link [%d,%d] on %g GHz: UE %s, platform %s",
+                    name, (int)num(key.a), (int)num(key.b), carrierFrequencyGHz_,
+                    ue->par(name).str().c_str(), platform->par(name).str().c_str());
+    }
+    if (ue->numBands_ != platform->numBands_ || ue->getNumerologyIndex() != platform->getNumerologyIndex())
+        throw cRuntimeError("NtnChannelModel: incompatible carrier bandwidth/numerology at the endpoints");
+    checkedLinks_.insert(key);
+}
+
+void NtnChannelModel::configureAntennaGains(RadioLink& link)
+{
+    if (!isNtnLink(link))
+        return;
+    auto *platform = platformChannelModel(resolveBaseStationId(link));
+    auto *ue = ueOwner(link.stateNodeId);
+    const double satelliteGain = platform->antennaGainSatellite_;
+    const double terminalGain = ue->antennaGainUeSatellite_;
+    link.txAntennaGain = link.txIsBaseStation ? satelliteGain : terminalGain;
+    link.rxAntennaGain = link.txIsBaseStation ? terminalGain : satelliteGain;
+}
+
+simtime_t NtnChannelModel::getPropagationDelay(const RadioLink& link)
+{
+    if (!ntnPropagationDelay_ || !isNtnLink(link))
+        return SIMTIME_ZERO;
+    // This UE's first uplink frame can precede the link's first attenuation
+    // evaluation. Check the link's parameters now, so that a platform that
+    // adds no flight time is reported as an inconsistent link rather than as
+    // a missing history reservation. Other peers are left to those checks.
+    if (!link.txIsBaseStation && link.txId == phy_->getMacNodeId() && isUeOwned(link.txId)) {
+        auto *bsPhy = dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(link.rxId));
+        auto *platformModel = bsPhy != nullptr ? dynamic_cast<NtnChannelModel *>(bsPhy->getChannelModel(carrierFrequency_)) : nullptr;
+        if (platformModel != nullptr)
+            checkLinkParameters(LinkKey(link.txId, link.rxId), this, platformModel);
+    }
+    Coord ue, platform;
+    getEndpoints(link, ue, platform);
+    const auto geometry = ntnPathLoss_->computeGeometry(getTwoDimDistance(ue, platform), platform.z - ue.z);
+    return SimTime(geometry.slantRange / SPEED_OF_LIGHT);
+}
+
+bool NtnChannelModel::mayAddPropagationDelay() const
+{
+    // NTN classification depends on the base station's height, not on a UE's
+    // (possibly infinite) mobility region. A stationary terrestrial platform
+    // cannot create a future delayed link.
+    if (!ntnPropagationDelay_ || getNodeTypeById(phy_->getMacNodeId()) != NODEB)
+        return false;
+    if (phy_->getCoord().z > satelliteAltitudeThreshold_)
+        return true;
+    auto *node = binder_->getNodeModule(phy_->getMacNodeId());
+    auto *mobility = node != nullptr ? dynamic_cast<IMobility *>(node->getSubmodule("mobility")) : nullptr;
+    if (mobility == nullptr || mobility->getMaxSpeed() == 0)
+        return false;
+    const double highest = mobility->getConstraintAreaMax().z;
+    return !std::isfinite(highest) || highest > satelliteAltitudeThreshold_;
+}
+
+bool NtnChannelModel::computeNtnLos(const LinkKey& key, const Coord& ueCoord, double elevation)
+{
+    auto it = ntnLosState_.find(key);
+    if (it == ntnLosState_.end()
+            || ueCoord.distance(it->second.position) > correlationDistance_
+            || std::fabs(elevation - it->second.elevation) > losElevationDecorrelation_) {
+        const bool los = ntnDynamicLos_ ? uniform(0.0, 1.0) <= ntnPathLoss_->losProbability(elevation) : ntnFixedLos_;
+        ntnLosState_[key] = {los, ueCoord, elevation};
+        return los;
+    }
+    return it->second.los;
 }
 
 MacNodeId NtnChannelModel::resolveBaseStationId(const RadioLink& link)
@@ -228,7 +320,10 @@ void NtnChannelModel::checkPlatform(MacNodeId bsId)
     PhyBase *bsPhy = dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(bsId));
     if (bsPhy == nullptr)
         return;
-    if (bsPhy->getTxDirection() == ANISOTROPIC)
+    // The parameter, not getTxDirection(): PhyEnb sets that member in
+    // INITSTAGE_SIMU5G_PHYSICAL_LAYER, the stage of the initial cell scan of
+    // the UEs, which runs first if the UEs precede the platform in the network
+    if (bsPhy->par("txDirection").stdstringValue() == "ANISOTROPIC")
         throw cRuntimeError("NtnChannelModel: base station %d is above satelliteAltitudeThreshold, i.e. an NTN platform, "
                             "but its transmit antenna is ANISOTROPIC: the sectorial pattern of a terrestrial base station "
                             "does not apply to it. Set its phy's txDirection to \"OMNI\"; the platform antenna gain is "
@@ -241,11 +336,10 @@ void NtnChannelModel::checkPlatform(MacNodeId bsId)
 
 void NtnChannelModel::checkUe(MacNodeId ueId)
 {
-    // The initial cell selection (PhyUe::findCandidateEnb()) measures the
-    // beacons with a control info that has no destination id, so the link has
-    // no UE id (NODEID_NONE); it is the UE's own channel model that evaluates
-    // them, so there is nothing to check. Background UEs have no channel model.
-    if (ueId == NODEID_NONE || num(ueId) >= BGUE_MIN_ID || !checkedUes_.insert(ueId).second)
+    // Legacy coordinate-only callers can omit UE identity. Normal initial
+    // candidate scans now recover the local UE identity in linkFor().
+    // Background UEs have no channel model.
+    if (!isUeOwned(ueId) || !checkedUes_.insert(ueId).second)
         return;
     obtainUeChannelModel(ueId);
 }
@@ -276,9 +370,9 @@ double NtnChannelModel::getNtnAttenuation(const RadioLink& link)
     checkPlatform(bsId);
     checkUe(link.stateNodeId);
     const LinkKey key(link.stateNodeId, bsId);
-
-    // read before the position history is updated below, as in getRSRP()
-    const double speed = computeSpeed(link.stateNodeId, link.stateCoord);
+    auto *owner = ueOwner(link.stateNodeId);
+    if (isUeOwned(link.stateNodeId))
+        checkLinkParameters(key, owner, platformChannelModel(bsId));
 
     const Tr38811PathLossModel::LinkGeometry geometry =
         ntnPathLoss_->computeGeometry(getTwoDimDistance(ueCoord, bsCoord), bsCoord.z - ueCoord.z);
@@ -292,39 +386,21 @@ double NtnChannelModel::getNtnAttenuation(const RadioLink& link)
         return ATT_OUT_OF_COVERAGE;
     }
 
-    // LOS state (ntnLos): drawn on first use, and re-drawn once the UE has
-    // moved a correlation distance or the platform has moved
-    // losElevationDecorrelation_ across the terminal's sky since the last draw
-    const double movement = computeCorrelationDistance(key, link.stateCoord);
-    auto drawnAt = losElevation_.find(key);
-    if (losMap_.find(key) == losMap_.end() || drawnAt == losElevation_.end()
-        || movement > correlationDistance_
-        || std::fabs(geometry.elevation - drawnAt->second) > losElevationDecorrelation_)
-    {
-        if (ntnDynamicLos_)
-            losMap_[key] = (uniform(0.0, 1.0) <= ntnPathLoss_->losProbability(geometry.elevation));
-        else
-            losMap_[key] = ntnFixedLos_;
-        losElevation_[key] = geometry.elevation;
-    }
-    const bool los = losMap_[key];
+    const bool los = owner->computeNtnLos(key, ueCoord, geometry.elevation);
 
     // FSPL + CL + PL_g + PL_s
     const double pathLoss = ntnPathLoss_->pathLoss(geometry, los);
     double attenuation = pathLoss;
 
-    // shadow fading (not applied to background UEs, as for terrestrial links)
+    // shadow fading (not applied to background UEs, as for terrestrial links;
+    // a link without a UE identity keeps its deviate here, see ueOwner())
     double shadowing = 0.0;
     if (num(link.stateNodeId) < BGUE_MIN_ID && shadowing_) {
         const double sigma = ntnPathLoss_->shadowingStdDev(geometry.elevation, los);
-        shadowing = sigma * computeNtnShadowingDeviate(key, link.stateNodeId, speed, link.useUeSideMaps);
+        shadowing = sigma * computeNtnShadowingDeviate(key, link.stateNodeId,
+                getNodeTravelledDistance(link.stateNodeId), link.useUeSideMaps);
         attenuation += shadowing;
     }
-
-    // The link budget code adds antennGainEnB + antennaGainUe to every link;
-    // make it add the NTN gains to this one instead
-    const double gainDifference = (antennaGainSatellite_ + antennaGainUeSatellite_) - (antennaGainEnB_ + antennaGainUe_);
-    attenuation -= gainDifference;
 
     updatePositionHistory(link.stateNodeId, link.stateCoord);
     updateCorrelationDistance(key, link.stateCoord);
@@ -332,33 +408,35 @@ double NtnChannelModel::getNtnAttenuation(const RadioLink& link)
     EV << "NtnChannelModel::getAttenuation - NTN link " << key << ": elevation " << geometry.elevation
        << " deg, slant range " << geometry.slantRange << " m, " << (los ? "LOS" : "NLOS")
        << ", FSPL+CL+PLg+PLs " << pathLoss << " dB, SF " << shadowing
-       << " dB, gain correction " << -gainDifference << " dB -> attenuation " << attenuation << " dB" << endl;
+       << " dB -> propagation attenuation " << attenuation << " dB" << endl;
 
     return attenuation;
 }
 
-double NtnChannelModel::computeNtnShadowingDeviate(const LinkKey& key, MacNodeId ueId, double speed, bool useUeSideMaps)
+double NtnChannelModel::computeNtnShadowingDeviate(const LinkKey& key, MacNodeId ueId, double travelledDistance, bool)
 {
-    // the DL CQI is computed at the platform, but against the shadowing the UE
-    // holds for the link
-    ShadowFadingMap *deviates = useUeSideMaps ? obtainUeNtnShadowingMap(ueId) : &ntnShadowing_;
+    // Large-scale NTN shadowing belongs to the physical endpoint pair, also
+    // when the link is evaluated as interference or in the opposite direction.
+    auto *owner = ueOwner(ueId);
+    ShadowFadingMap *deviates = &owner->ntnShadowing_;
 
     auto it = deviates->find(key);
     if (it == deviates->end()) {
-        const double z = normal(0.0, 1.0);
+        const double z = owner->normal(0.0, 1.0);
         (*deviates)[key] = std::make_pair(NOW, z);
+        owner->ntnShadowingDistance_[key] = travelledDistance;
         return z;
     }
 
-    // re-drawn as StochasticChannelModel::computeShadowing() re-draws the
-    // shadowing: through an exponential average window, once the UE has
-    // travelled a correlation distance
-    const double time = (NOW - it->second.first).dbl();
-    const double space = time * speed;
+    // Preserve the exponential update rule, but use the path actually
+    // reported since this link's last draw. Starting after a long stop must
+    // not retroactively apply the new speed to the stationary interval.
+    const double space = travelledDistance - owner->ntnShadowingDistance_.at(key);
     if (space > correlationDistance_) {
         const double a = exp(-0.5 * (space / correlationDistance_));
-        const double z = a * it->second.second + sqrt(1 - pow(a, 2)) * normal(0.0, 1.0);
+        const double z = a * it->second.second + sqrt(1 - pow(a, 2)) * owner->normal(0.0, 1.0);
         it->second = std::make_pair(NOW, z);
+        owner->ntnShadowingDistance_[key] = travelledDistance;
         return z;
     }
     return it->second.second;
@@ -366,13 +444,11 @@ double NtnChannelModel::computeNtnShadowingDeviate(const LinkKey& key, MacNodeId
 
 NtnChannelModel *NtnChannelModel::obtainUeChannelModel(MacNodeId ueId)
 {
-    PhyBase *uePhy = nullptr;
-    for (const auto& ueInfo : binder_->getUeList()) {
-        if (ueInfo->id == ueId) {
-            uePhy = ueInfo->phy;
-            break;
-        }
-    }
+    // Initial candidate selection precedes the UE's registration in the
+    // Binder UE list, but this carrier's evaluating UE model already exists.
+    if (phy_->getMacNodeId() == ueId)
+        return this;
+    auto *uePhy = dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(ueId));
     if (uePhy == nullptr)
         throw cRuntimeError("NtnChannelModel: UE %d not found", static_cast<int>(num(ueId)));
 
@@ -383,6 +459,16 @@ NtnChannelModel *NtnChannelModel::obtainUeChannelModel(MacNodeId ueId)
     return ueChannelModel;
 }
 
+bool NtnChannelModel::isUeOwned(MacNodeId ueId)
+{
+    return ueId != NODEID_NONE && num(ueId) < BGUE_MIN_ID;
+}
+
+NtnChannelModel *NtnChannelModel::ueOwner(MacNodeId ueId)
+{
+    return isUeOwned(ueId) ? obtainUeChannelModel(ueId) : this;
+}
+
 NtnChannelModel::ShadowFadingMap *NtnChannelModel::obtainUeNtnShadowingMap(MacNodeId ueId)
 {
     return &obtainUeChannelModel(ueId)->ntnShadowing_;
@@ -390,8 +476,14 @@ NtnChannelModel::ShadowFadingMap *NtnChannelModel::obtainUeNtnShadowingMap(MacNo
 
 double NtnChannelModel::computeFadingSpeed(const RadioLink& link, double ueSpeed)
 {
-    if (!satelliteDoppler_ || !isNtnLink(link))
+    if (!isNtnLink(link))
         return ueSpeed;
+
+    // A compensated satellite shift does not broaden the fading spectrum.
+    // Use the reported UE velocity for this NTN-only path; finite-difference
+    // playground history can otherwise alternate between zero and spikes.
+    if (!satelliteDoppler_)
+        return getNodeVelocity(link.stateNodeId).length();
 
     Coord ueCoord, bsCoord;
     getEndpoints(link, ueCoord, bsCoord);
@@ -400,6 +492,23 @@ double NtnChannelModel::computeFadingSpeed(const RadioLink& link, double ueSpeed
     EV << "NtnChannelModel::computeFadingSpeed - " << link.stateKey << ": UE speed " << ueSpeed
        << " m/s, relative radial speed " << speed << " m/s" << endl;
     return speed;
+}
+
+bool NtnChannelModel::computeJakesPhase(const RadioLink& link, double frequency, Coord& phase)
+{
+    // With a compensated satellite shift, the Jakes spectrum of the UE motion
+    // (TR 38.811 v15.4.0 section 6.7.1): the base class's phase of the
+    // displacement of the UE
+    if (!isNtnLink(link) || (reportedMotion_ && !satelliteDoppler_))
+        return StochasticChannelModel::computeJakesPhase(link, frequency, phase);
+
+    // The paper's relative radial speed (satelliteDoppler), or, with
+    // motionSource "positionHistory", the reported UE speed, as the maximum
+    // Doppler frequency of every path: its integral over the evaluation times,
+    // one history for DL CQI and reception (both use the UE's Jakes map)
+    auto *owner = link.useUeSideMaps ? obtainUeChannelModel(link.stateNodeId) : this;
+    phase = Coord(owner->ntnDopplerPhase_[link.stateKey].advance(simTime().dbl(), frequency), 0, 0);
+    return true;
 }
 
 double NtnChannelModel::radialSpeed(const Coord& ueCoord, const Coord& bsCoord, const Coord& ueVelocity, const Coord& bsVelocity)
@@ -435,30 +544,6 @@ double NtnChannelModel::radialSpeed(const Coord& ueCoord, const Coord& bsCoord,
             : 0.0;
     return std::fabs(pathLossModel.slantRangeRate(horizontalDistance, displacement.z,
             horizontalDistanceRate, relativeVelocity.z));
-}
-
-Coord NtnChannelModel::getNodeVelocity(MacNodeId nodeId)
-{
-    auto it = nodeMotion_.find(binder_->getNodeModule(nodeId));
-    return it != nodeMotion_.end() ? it->second.velocity : Coord::ZERO;
-}
-
-void NtnChannelModel::receiveSignal(cComponent *source, simsignal_t signalID, cObject *obj, cObject *details)
-{
-    if (signalID != IMobility::mobilityStateChangedSignal)
-        return;
-
-    // only the cellular nodes, whose positions the channel model sees -- not
-    // e.g. the background UEs, whose mobility modules live inside a gNodeB
-    cModule *node = check_and_cast<cModule *>(source)->getParentModule();
-    if (node == nullptr || node->findSubmodule("cellularNic") == -1)
-        return;
-
-    // The mobility model has just updated itself and is reporting it, so
-    // reading its velocity now does not make it move again
-    NodeMotion& motion = nodeMotion_[node];
-    motion.mobility = check_and_cast<IMobility *>(obj);
-    motion.velocity = motion.mobility->getCurrentVelocity();
 }
 
 } //namespace

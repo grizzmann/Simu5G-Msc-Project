@@ -1,0 +1,29 @@
+%description:
+Reject a base-station MAC and a UE MAC with different numbers of H-ARQ
+processes. The process id travels with every PDU and indexes the receiver's
+processes, so a gNB with more processes than its UE used to crash the
+simulation (an unchecked out-of-range index); the mismatch is now a
+configuration error raised when the first H-ARQ buffer of the link is created.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 0.1s
+*.gnb.cellularNic.mac.harqProcesses = 32
+*.ue[*].numApps = 1
+*.server.numApps = 1
+*.server.app[0].typename = "CbrSender"
+*.server.app[0].destAddress = "ue[0]"
+*.server.app[0].destPort = 3000
+*.server.app[0].localPort = 3088
+*.server.app[0].packetSize = 100B
+*.server.app[0].samplingTime = 0.01s
+*.server.app[0].startTime = 0.01s
+*.ue[*].app[0].typename = "CbrReceiver"
+*.ue[*].app[0].localPort = 3000
+include ../../lib/defaults.ini
+
+%exitcode: 1
+
+%contains: stderr
+H-ARQ process count mismatch

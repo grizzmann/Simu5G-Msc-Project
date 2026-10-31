@@ -1,0 +1,35 @@
+%description:
+A UE holding a UL grant but no free H-ARQ process must leave its data queued.
+It used to pull SDUs from RLC for the grant, build the MAC PDU and then discard
+it for lack of a process -- upper-layer data lost for good on an RLC UM bearer
+(and a buffer status report lost with a BSR-only PDU). One saturated UL UE with
+the NR default of 5 processes reaches that state on an ordinary terrestrial
+cell; service-link flight time makes it frequent. The run must exercise the
+guard and must never discard a PDU that way.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 0.5s
+cmdenv-express-mode = false
+cmdenv-event-banners = false
+*.ue[0].cellularNic.nrMac.cmdenv-log-level = info
+**.cmdenv-log-level = off
+*.ue[*].numApps = 1
+*.server.numApps = 1
+*.ue[0].app[0].typename = "CbrSender"
+*.ue[0].app[0].destAddress = "server"
+*.ue[0].app[0].destPort = 3000
+*.ue[0].app[0].localPort = 3088
+*.ue[0].app[0].packetSize = 1400B
+*.ue[0].app[0].samplingTime = 0.0002s
+*.ue[0].app[0].startTime = 0.01s
+*.server.app[0].typename = "CbrReceiver"
+*.server.app[0].localPort = 3000
+include ../../lib/defaults.ini
+
+%contains: stdout
+no free H-ARQ process for new data
+
+%not-contains: stdout
+no available process for this MAC PDU

@@ -13,6 +13,7 @@
 #ifndef _BINDER_H_
 #define _BINDER_H_
 
+#include <deque>
 #include <string>
 
 #include <inet/networklayer/contract/ipv4/Ipv4Address.h>
@@ -116,6 +117,35 @@ class Binder : public cSimpleModule
     simtime_t lastUpdateUplinkTransmissionInfo_;
     // TTI of the last UL transmission (used for optimization purposes, see initAndResetUlTransmissionInfo() )
     simtime_t lastUplinkTransmission_;
+
+  public:
+    // An UL transmission with its emission interval, for the interference of
+    // links with radio flight time (see getUlTransmissionLog())
+    struct UlTransmissionRecord {
+        simtime_t start;
+        simtime_t end;
+        UeAllocationInfo info;
+        std::vector<Band> bands;
+    };
+
+  private:
+    // for each carrier frequency, the UL transmissions emitted within the
+    // last getInterferenceHistoryHorizon(), oldest first
+    std::map<GHz, std::deque<UlTransmissionRecord>> ulTransmissionLog_;
+    // largest radio flight time a PHY has computed so far
+    simtime_t maxPropagationDelay_;
+    // whether the UL transmissions and the DL allocations are kept (see
+    // enableInterferenceHistory())
+    bool interferenceHistory_ = false;
+    // The previous/current MAC-TTI maps cannot represent a longer carrier slot
+    // when any base station advances them on a shorter TTI.
+    bool mixedNumerologies_ = false;
+    bool mayHaveFlightTime_ = false;
+    bool interferenceBoundsReady_ = false;
+    simtime_t interferenceDelayBound_ = SIMTIME_ZERO;
+    simtime_t configuredInterferenceMaxDelay_ = SimTime(-1);
+    void initializeInterferenceHistoryBound();
+    void logUlTransmission(GHz carrierFreq, const UeAllocationInfo& info, Remote antenna, RbMap& rbMap);
 
     /*
      * X2 Support
@@ -575,6 +605,50 @@ class Binder : public cSimpleModule
     virtual void storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMap, MacNodeId nodeId, MacCellId cellId, PhyBase *phy, Direction dir);
     virtual void storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMap, MacNodeId nodeId, MacCellId cellId, TrafficGeneratorBase *trafficGen, Direction dir);  // overloaded function for bgUes
     virtual const std::vector<std::vector<UeAllocationInfo>> *getUlTransmissionMap(GHz carrierFreq, UlTransmissionMapTTI t);
+
+    /*
+     * Radio flight time support. PhyBase reports every non-zero flight time it
+     * computes. Single-numerology simulations without flight time retain the
+     * slot-relative lookups above (PREV_TTI/CURR_TTI and the eNB's previous and
+     * current DL allocation). With flight time or mixed numerologies, receivers evaluate it
+     * against the interferers' emission intervals instead: the UL transmissions
+     * logged here, and the DL allocation history of each LteMacEnb. Both are
+     * kept for getInterferenceHistoryHorizon(). Histories are enabled during
+     * carrier/model registration, before any transmission can need them. Models
+     * that may add flight time announce that fact with true so future mobility
+     * bounds, rather than the largest delay observed so far, set retention.
+     */
+    void enableInterferenceHistory(bool mayHaveFlightTime = false)
+    {
+        interferenceHistory_ = true;
+        mayHaveFlightTime_ = mayHaveFlightTime_ || mayHaveFlightTime;
+    }
+    bool keepsInterferenceHistory() const { return interferenceHistory_; }
+    void notePropagationDelay(simtime_t delay)
+    {
+        if (interferenceBoundsReady_ && !mayHaveFlightTime_ && delay > SIMTIME_ZERO)
+            throw cRuntimeError("Binder: a new delayed link requires interferenceHistoryMaxDelay to reserve "
+                                "history from initialization; set a finite maximum before creating dynamic platforms");
+        if (interferenceBoundsReady_ && delay > interferenceDelayBound_)
+            throw cRuntimeError("Binder: radio flight time %s exceeds the reserved interference-history maximum %s; "
+                                "increase interferenceHistoryMaxDelay or correct the declared mobility regions",
+                    delay.str().c_str(), interferenceDelayBound_.str().c_str());
+        if (delay > maxPropagationDelay_)
+            maxPropagationDelay_ = delay;
+    }
+    bool hasPropagationDelay() const { return maxPropagationDelay_ > SIMTIME_ZERO; }
+    bool usesTimedInterference() const { return mixedNumerologies_ || hasPropagationDelay(); }
+    // look-back of the interference evaluation: a DL CQI looks back two flight
+    // times, a reception one flight time plus two slots
+    simtime_t getInterferenceHistoryHorizon() const
+    {
+        // Every runtime horizon is finite and reserved before emissions begin.
+        // A previously observed maximum cannot bound a first longer link.
+        const simtime_t bound = mayHaveFlightTime_ ? interferenceDelayBound_ : SIMTIME_ZERO;
+        return 2 * bound + SimTime(3 * TTI);
+    }
+    // the UL transmissions on a carrier, oldest first (nullptr if none yet)
+    const std::deque<UlTransmissionRecord> *getUlTransmissionLog(GHz carrierFreq) const;
     /*
      * X2 Support
      */

@@ -12,6 +12,7 @@
 
 #include "simu5g/stack/phy/channelmodel/StochasticChannelModel.h"
 
+#include <algorithm>
 #include <fstream>
 #include "simu5g/common/cellInfo/CellInfo.h"
 #include "simu5g/stack/phy/packet/LteAirFrame.h"
@@ -42,6 +43,8 @@ StochasticChannelModel::~StochasticChannelModel()
 {
     delete pathLoss_;
     delete extCellPathLoss_;
+    if (nodeMotion_ != nullptr)
+        nodeMotion_->release();
 }
 
 PathLossModel *StochasticChannelModel::createPathLossModel()
@@ -112,6 +115,18 @@ void StochasticChannelModel::initialize(int stage)
 
         collectSinrStatistics_ = par("collectSinrStatistics");
 
+        const std::string motionSource = par("motionSource").stdstringValue();
+        if (motionSource == "mobility")
+            reportedMotion_ = true;
+        else if (motionSource == "positionHistory")
+            reportedMotion_ = false;
+        else
+            throw cRuntimeError("Unrecognized value in 'motionSource' parameter: \"%s\"", motionSource.c_str());
+        // collect the motion of the nodes from their mobility reports,
+        // starting with the initial ones of INITSTAGE_SINGLE_MOBILITY
+        if (reportedMotion_)
+            nodeMotion_ = NodeMotionRegistry::acquire();
+
         //clear jakes fading map structure
         jakesFadingMap_.clear();
 
@@ -134,6 +149,18 @@ void StochasticChannelModel::initialize(int stage)
                 inside_building_, inside_distance_,
                 carrierFrequencyHz_, carrierFrequencyGHz_, log10CarrierFrequencyGHz_,
                 tolerateMaxDistViolation_);
+    }
+    else if (stage == inet::INITSTAGE_LAST) {
+        // A mobility model that moves along segments (RandomWaypointMobility
+        // and the other LineSegmentsMobilityBase models) reports its initial
+        // position before it has computed its first velocity, so the velocity
+        // recorded from that report is zero. Read the velocities again now that
+        // every mobility model is initialized: at t = 0 the read moves no model
+        // whose first change is not itself scheduled for t = 0. (A channel model
+        // created during the simulation reads only those reported at its
+        // creation time, as no read must make a model move.)
+        if (nodeMotion_ != nullptr)
+            nodeMotion_->refresh();
     }
 }
 
@@ -287,6 +314,18 @@ double StochasticChannelModel::computeShadowing(double d3D, double d2D, const Li
     if (actualShadowingMap == nullptr)
         throw cRuntimeError("StochasticChannelModel::computeShadowing - actualShadowingMap not found (nullptr)");
 
+    // With motionSource "mobility", the shadowing decorrelates over the
+    // distance the UE has travelled between its reported positions since the
+    // last draw, kept with the map it describes: not over its current speed
+    // times the age of the draw, which credits a UE that has just started to
+    // move with the whole stationary interval
+    std::map<LinkKey, double> *drawDistances = nullptr;
+    double travelled = 0;
+    if (reportedMotion_) {
+        drawDistances = cqiDl ? &obtainUeStochasticModel(ownerId)->shadowingDistance_ : &shadowingDistance_;
+        travelled = getNodeTravelledDistance(ownerId);
+    }
+
     double mean = 0;
 
     // Get std deviation according to LOS/NLOS and selected scenario
@@ -308,19 +347,27 @@ double StochasticChannelModel::computeShadowing(double d3D, double d2D, const Li
         //store the shadowing attenuation for this user and the temporal mark
         std::pair<simtime_t, double> tmp(NOW, att);
         (*actualShadowingMap)[key] = tmp;
+        if (drawDistances != nullptr)
+            (*drawDistances)[key] = travelled;
 
         //If the shadowing attenuation has been computed at least one time for this user
         // and the distance traveled by the UE is greater than correlation distance
     }
-    else if ((NOW - actualShadowingMap->at(key).first).dbl() * speed
-             > correlationDistance_)
+    else if (drawDistances != nullptr
+             ? travelled - drawDistances->at(key) > correlationDistance_
+             : (NOW - actualShadowingMap->at(key).first).dbl() * speed > correlationDistance_)
     {
+        if (drawDistances != nullptr) {
+            space = travelled - drawDistances->at(key);
+            (*drawDistances)[key] = travelled;
+        }
+        else {
+            //get the temporal mark of the last computed shadowing attenuation
+            time = (NOW - actualShadowingMap->at(key).first).dbl();
 
-        //get the temporal mark of the last computed shadowing attenuation
-        time = (NOW - actualShadowingMap->at(key).first).dbl();
-
-        //compute the traveled distance
-        space = time * speed;
+            //compute the traveled distance
+            space = time * speed;
+        }
 
         //Compute shadowing with an EAW (Exponential Average Window) (step 1)
         double a = exp(-0.5 * (space / correlationDistance_));
@@ -391,6 +438,12 @@ double StochasticChannelModel::computeCorrelationDistance(const LinkKey& nodeId,
 double StochasticChannelModel::computeSpeed(const MacNodeId nodeId,
         const Coord coord)
 {
+    // The positions of a link change only when its UE's mobility reports, every
+    // updateInterval, so the difference below is zero for an evaluation within
+    // the same interval and a spike at the next one
+    if (reportedMotion_ && num(nodeId) < BGUE_MIN_ID)
+        return getNodeVelocity(nodeId).length();
+
     double speed = 0.0;
 
     if (positionHistory_.find(nodeId) == positionHistory_.end()) {
@@ -467,7 +520,23 @@ std::vector<double> StochasticChannelModel::getSINR(LteAirFrame *frame, UserCont
 
     // The desired signal: path loss, shadowing and fading. getSINR() below adds
     // noise and interference on top of it.
+    struct EvaluatedFrame {
+        const LteAirFrame *& current;
+        const LteAirFrame *outer;
+        EvaluatedFrame(const LteAirFrame *& current, const LteAirFrame *frame) : current(current), outer(current) { current = frame; }
+        ~EvaluatedFrame() { current = outer; }
+    } evaluated(evaluatedFrame_, frame);
     return getSINR(link, lteInfo, getRSRP(link, lteInfo->getTxPower()));
+}
+
+bool StochasticChannelModel::getFlightTimeReception(MacNodeId ueId, simtime_t& end, simtime_t& duration, simtime_t& delay) const
+{
+    if (!binder_->usesTimedInterference() || evaluatedFrame_ == nullptr || num(ueId) >= BGUE_MIN_ID)
+        return false;
+    end = evaluatedFrame_->getArrivalTime();
+    duration = evaluatedFrame_->getDuration();
+    delay = end - evaluatedFrame_->getSendingTime() - duration;
+    return duration > SIMTIME_ZERO && delay >= SIMTIME_ZERO;
 }
 
 std::vector<double> StochasticChannelModel::getSINR(const RadioLink& link, UserControlInfo *lteInfo, std::vector<double> snrVector)
@@ -596,8 +665,10 @@ std::vector<double> StochasticChannelModel::getRSRP(LteAirFrame *frame, UserCont
     return getRSRP(linkFor(lteInfo), lteInfo->getTxPower());
 }
 
-std::vector<double> StochasticChannelModel::getRSRP(const RadioLink& link, double txPower)
+std::vector<double> StochasticChannelModel::getRSRP(const RadioLink& originalLink, double txPower)
 {
+    RadioLink link = originalLink;
+    configureAntennaGains(link);
     double recvPower = txPower; // dBm
 
     EV << "StochasticChannelModel::getRSRP - txId=" << link.txId
@@ -616,6 +687,12 @@ std::vector<double> StochasticChannelModel::getRSRP(const RadioLink& link, doubl
     // yield a different value and hence different fading. Load-bearing ordering.
     double speed = computeSpeed(link.stateNodeId, link.stateCoord);
     double fadingSpeed = computeFadingSpeed(link, speed);
+
+    // one Doppler phase for all the bands, if Jakes fading is evaluated at all
+    // (a subclass integrating it must see the same evaluation times as before)
+    inet::Coord dopplerPhase;
+    const bool integratedPhase = fading_ && fadingType_ == JAKES && numBands_ > 0
+            && computeJakesPhase(link, (fadingSpeed * carrierFrequencyHz_) / SPEED_OF_LIGHT, dopplerPhase);
 
     // attenuation for the desired signal
     double attenuation = getAttenuation(link); // dB
@@ -683,7 +760,8 @@ std::vector<double> StochasticChannelModel::getRSRP(const RadioLink& link, doubl
                 fadingAttenuation = rayleighFading(link.stateNodeId, i);
 
             else if (fadingType_ == JAKES)
-                fadingAttenuation = jakesFading(link.stateKey, link.stateNodeId, fadingSpeed, i, link.useUeSideMaps);
+                fadingAttenuation = jakesFading(link.stateKey, link.stateNodeId, fadingSpeed, i, link.useUeSideMaps, false,
+                        integratedPhase ? &dopplerPhase : nullptr);
         }
         // add fading contribution to the received power
         double finalRecvPower = recvPower + fadingAttenuation; // (dBm+dB)=dBm
@@ -755,6 +833,11 @@ std::vector<double> StochasticChannelModel::getSINR_bgUe(LteAirFrame *frame, Use
     // UL because we are computing a feedback. The link is built once, so that
     // the fading speed hook sees the same link getAttenuation() evaluates
     RadioLink bgLink = cellularLink(bgUeId, UL, ueCoord, cqiDl);
+    bgLink.txAntennaGain = antennaGainUe_;
+    bgLink.rxAntennaGain = antennaGainEnB_;
+    configureAntennaGains(bgLink);
+    antennaGainTx = dir == DL ? bgLink.rxAntennaGain : bgLink.txAntennaGain;
+    antennaGainRx = dir == DL ? bgLink.txAntennaGain : bgLink.rxAntennaGain;
     double fadingSpeed = computeFadingSpeed(bgLink, speed);
 
     CellInfo *eNbCell = binder_->getCellInfoByNodeId(eNbId);
@@ -1048,8 +1131,19 @@ double StochasticChannelModel::rayleighFading(MacNodeId id,
     return linearToDb(temp1);
 }
 
+bool StochasticChannelModel::computeJakesPhase(const RadioLink& link, double frequency, Coord& phase)
+{
+    if (!reportedMotion_)
+        return false;
+    // the horizontal displacement of the UE end, in carrier wavelengths
+    const double cyclesPerMetre = carrierFrequencyHz_ / SPEED_OF_LIGHT;
+    const Coord displacement = getNodeDisplacement(link.stateNodeId);
+    phase = Coord(displacement.x * cyclesPerMetre, displacement.y * cyclesPerMetre, 0);
+    return true;
+}
+
 double StochasticChannelModel::jakesFading(const LinkKey& key, MacNodeId ownerId, double speed,
-        unsigned int band, bool cqiDl, bool isBgUe)
+        unsigned int band, bool cqiDl, bool isBgUe, const Coord *dopplerPhase)
 {
     /**
      * NOTE: there are two different Jakes maps. One on the UE side and one on the eNB side, with different values.
@@ -1080,12 +1174,16 @@ double StochasticChannelModel::jakesFading(const LinkKey& key, MacNodeId ownerId
             // clear some structure
             JakesFadingData temp;
             temp.angleOfArrival.clear();
+            temp.arrivalSine.clear();
             temp.delaySpread.clear();
 
             // for each fading path
             for (int i = 0; i < fadingPaths_; i++) {
-                // get angle of arrivals
-                temp.angleOfArrival.push_back(cos(uniform(0, M_PI)));
+                // get angle of arrivals: the azimuth of a horizontal arrival
+                // direction with motionSource "mobility" (one draw either way)
+                const double angle = uniform(0, reportedMotion_ && !isBgUe ? 2 * M_PI : M_PI);
+                temp.angleOfArrival.push_back(cos(angle));
+                temp.arrivalSine.push_back(sin(angle));
 
                 // get delay spread
                 temp.delaySpread.push_back(exponential(delayRMS_));
@@ -1116,7 +1214,23 @@ double StochasticChannelModel::jakesFading(const LinkKey& key, MacNodeId ownerId
         double phi_i = actualJakesData.delaySpread[i].dbl() * f;
 
         // Calculate resulting phase due to t-selective and f-selective fading.
-        double phi = 2.00 * M_PI * (phi_d * t.dbl() - phi_i);
+        // The original expression stays verbatim in its own statement: on FMA
+        // targets the compiler may contract phi_d * t - phi_i into one fused
+        // multiply-add, and wrapping it (e.g. in ?:) changed that contraction
+        // and hence the rounding. Each product of the path phase from
+        // computeJakesPhase() has a statement of its own, which keeps it
+        // separately rounded under clang's default contraction (within a
+        // statement only), so this phase is the same with and without contraction.
+        double phi;
+        if (dopplerPhase == nullptr) {
+            phi = 2.00 * M_PI * (phi_d * t.dbl() - phi_i);
+        }
+        else {
+            const double alongX = actualJakesData.angleOfArrival[i] * dopplerPhase->x;
+            const double alongY = actualJakesData.arrivalSine[i] * dopplerPhase->y;
+            const double pathPhase = alongX + alongY;
+            phi = 2.00 * M_PI * (pathPhase - phi_i);
+        }
 
         // One ring model/Clarke's model plus f-selectivity according to Cavers:
         // Due to isotropic antenna gain pattern on all paths only a^2 can be received on all paths.
@@ -1524,7 +1638,7 @@ double StochasticChannelModel::computeExtCellPathLoss(double dist, const LinkKey
     return attenuation;
 }
 
-StochasticChannelModel::JakesFadingMap *StochasticChannelModel::obtainUeJakesMap(MacNodeId id)
+StochasticChannelModel *StochasticChannelModel::obtainUeStochasticModel(MacNodeId id)
 {
     // obtain a reference to UE phy
     PhyBase *phy = nullptr;
@@ -1539,42 +1653,56 @@ StochasticChannelModel::JakesFadingMap *StochasticChannelModel::obtainUeJakesMap
     if (phy == nullptr)
         return nullptr;
 
-    // get the associated channel and get a reference to its Jakes Map
-    JakesFadingMap *j;
+    // get the associated channel
     StochasticChannelModel *re = dynamic_cast<StochasticChannelModel *>(phy->getChannelModel(carrierFrequency_));
     if (re == nullptr)
-        throw cRuntimeError("StochasticChannelModel::obtainUeJakesMap - channel model is a null pointer");
-    else
-        j = re->getJakesMap();
+        throw cRuntimeError("StochasticChannelModel::obtainUeStochasticModel - channel model is a null pointer");
+    if (re->reportedMotion_ != reportedMotion_)
+        throw cRuntimeError("StochasticChannelModel: 'motionSource' of the channel model of UE %d on %g GHz (%s) differs from "
+                            "that of node %d (%s); the UE and its base station evaluate the same fading and shadowing state, "
+                            "so set it equally in both", static_cast<int>(num(id)), carrierFrequencyGHz_,
+                            re->par("motionSource").stringValue(), static_cast<int>(num(phy_->getMacNodeId())),
+                            par("motionSource").stringValue());
+    return re;
+}
 
-    return j;
+StochasticChannelModel::JakesFadingMap *StochasticChannelModel::obtainUeJakesMap(MacNodeId id)
+{
+    // get the associated channel and get a reference to its Jakes Map
+    StochasticChannelModel *re = obtainUeStochasticModel(id);
+    return re != nullptr ? re->getJakesMap() : nullptr;
 }
 
 StochasticChannelModel::ShadowFadingMap *StochasticChannelModel::obtainShadowingMap(MacNodeId id)
 {
-    // obtain a reference to UE phy
-    PhyBase *phy = nullptr;
-
-    for (const auto& ueInfo : binder_->getUeList()) {
-        if (ueInfo->id == id) {
-            phy = ueInfo->phy;
-            break;
-        }
-    }
-
-    if (phy == nullptr)
-        return nullptr;
-
     // get the associated channel and get a reference to its shadowing Map
-    StochasticChannelModel *re = dynamic_cast<StochasticChannelModel *>(phy->getChannelModel(carrierFrequency_));
-    ShadowFadingMap *j = re->getShadowingMap();
-    return j;
+    StochasticChannelModel *re = obtainUeStochasticModel(id);
+    return re != nullptr ? re->getShadowingMap() : nullptr;
+}
+
+Coord StochasticChannelModel::getNodeVelocity(MacNodeId nodeId)
+{
+    return nodeMotion_ != nullptr ? nodeMotion_->getVelocity(binder_->getNodeModule(nodeId)) : Coord::ZERO;
+}
+
+double StochasticChannelModel::getNodeTravelledDistance(MacNodeId nodeId)
+{
+    return nodeMotion_ != nullptr ? nodeMotion_->getTravelledDistance(binder_->getNodeModule(nodeId)) : 0;
+}
+
+Coord StochasticChannelModel::getNodeDisplacement(MacNodeId nodeId)
+{
+    return nodeMotion_ != nullptr ? nodeMotion_->getDisplacement(binder_->getNodeModule(nodeId), simTime()) : Coord::ZERO;
 }
 
 bool StochasticChannelModel::computeDownlinkInterference(MacNodeId eNbId, MacNodeId ueId, Coord coord, bool isCqi, GHz carrierFrequency, const RbMap& rbmap,
         std::vector<double> *interference)
 {
     EV << "**** Downlink Interference ****" << endl;
+
+    simtime_t rxEnd, rxDuration, rxDelay;
+    PhyBase *uePhy = getFlightTimeReception(ueId, rxEnd, rxDuration, rxDelay)
+            ? dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(ueId)) : nullptr;
 
     const auto& enbList = binder_->getEnbList();
     for (auto& enbInfo : enbList) {
@@ -1609,7 +1737,11 @@ bool StochasticChannelModel::computeDownlinkInterference(MacNodeId eNbId, MacNod
             continue;
 
         // compute attenuation using data structures within the cell
-        double att = interfChanModel->getAttenuation(ueId, UL, coord, isCqi);
+        RadioLink interferenceLink = interfChanModel->cellularLink(ueId, UL, coord, isCqi);
+        interferenceLink.txAntennaGain = antennaGainUe_;
+        interferenceLink.rxAntennaGain = antennaGainEnB_;
+        interfChanModel->configureAntennaGains(interferenceLink);
+        double att = interfChanModel->getAttenuation(interferenceLink);
         EV << "EnbId [" << id << "] - attenuation [" << att << "]";
 
         //=============== ANGULAR ATTENUATION =================
@@ -1636,15 +1768,40 @@ bool StochasticChannelModel::computeDownlinkInterference(MacNodeId eNbId, MacNod
         // else, antenna is omni-directional
         //=============== END ANGULAR ATTENUATION =================
 
-        double txPwr = enbInfo->txPwr - angularAtt - cableLoss_ + antennaGainEnB_ + antennaGainUe_;
+        double txPwr = enbInfo->txPwr - angularAtt - cableLoss_
+                + interferenceLink.rxAntennaGain + interferenceLink.txAntennaGain;
 
         unsigned int numBands = std::min(numBands_, interfChanModel->getNumBands());
+        // Channel-model bands are local to this carrier. The interfering MAC's
+        // allocator and its history number bands across all of its carriers.
+        CellInfo *interferingCell = enbInfo->mac->getCellInfo();
         EV << " - shared bands [" << numBands << "]" << endl;
 
-        if (isCqi) {// check slot occupation for this TTI
+        if (uePhy != nullptr) {
+            // radio flight time: the emissions of this eNB that reach the UE
+            // while it receives the frame, or, for a CQI, the slot on air at the
+            // UE when it finished sending the report
+            const simtime_t delay = enbInfo->phy->getPropagationDelayTo(uePhy, carrierFrequency);
+            simtime_t from = rxEnd - rxDuration - delay, to = rxEnd - delay;
+            if (isCqi)
+                from = to = rxEnd - rxDelay - delay;
+            for (unsigned int i = 0; i < numBands; i++) {
+                if (!isCqi && !rbmap.empty() && rbmap.at(MACRO).at(i) == 0)
+                    continue;
+                const Band cellwiseBand = interferingCell->getCellwiseBand(carrierFrequency, i);
+                double occupancy = enbInfo->mac->getDlBandOccupancy(cellwiseBand, from, to);
+                if (occupancy > 0)
+                    (*interference)[i] += occupancy * dBmToLinear(txPwr - att); //(dBm-dB)=dBm
+
+                EV << "\t band " << i << " occupied " << occupancy << " over [" << from << ", " << to
+                   << "]/pwr[" << txPwr << "]-int[" << (*interference)[i] << "]" << endl;
+            }
+        }
+        else if (isCqi) {// check slot occupation for this TTI
             for (unsigned int i = 0; i < numBands; i++) {
                 // compute the number of occupied slot (unnecessary)
-                int temp = enbInfo->mac->getDlBandStatus(i);
+                const Band cellwiseBand = interferingCell->getCellwiseBand(carrierFrequency, i);
+                int temp = enbInfo->mac->getDlBandStatus(cellwiseBand);
                 if (temp != 0)
                     (*interference)[i] += dBmToLinear(txPwr - att); //(dBm-dB)=dBm
 
@@ -1659,7 +1816,8 @@ bool StochasticChannelModel::computeDownlinkInterference(MacNodeId eNbId, MacNod
                     continue;
 
                 // compute the number of occupied slot (unnecessary)
-                int temp = enbInfo->mac->getDlPrevBandStatus(i);
+                const Band cellwiseBand = interferingCell->getCellwiseBand(carrierFrequency, i);
+                int temp = enbInfo->mac->getDlPrevBandStatus(cellwiseBand);
                 if (temp != 0)
                     (*interference)[i] += dBmToLinear(txPwr - att); //(dBm-dB)=dBm
 
@@ -1698,7 +1856,93 @@ bool StochasticChannelModel::computeUplinkInterference(MacNodeId eNbId, MacNodeI
     const std::vector<std::vector<UeAllocationInfo>> *ulTransmissionMap;
     const std::vector<UeAllocationInfo> *allocatedUes;
 
-    if (isCqi) {// check slot occupation for this TTI
+    simtime_t rxEnd, rxDuration, rxDelay;
+    PhyBase *enbPhy = getFlightTimeReception(senderId, rxEnd, rxDuration, rxDelay)
+            ? dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(eNbId)) : nullptr;
+
+    if (enbPhy != nullptr) {
+        // radio flight time: the UL emissions that reach the eNB while it
+        // receives the frame, weighted by their overlap with it, or, for a CQI,
+        // those on air at the eNB at the end of the reception
+        const auto *log = binder_->getUlTransmissionLog(carrierFrequency);
+        // the interfering UEs, in order of their first overlapping emission, each
+        // with its overlapping emissions and their weights
+        struct OverlappingInterferer {
+            const UeAllocationInfo *info;
+            std::vector<std::pair<const Binder::UlTransmissionRecord *, double>> records;
+        };
+        std::vector<OverlappingInterferer> overlapping;
+        // flight time from each UE in the log, negative for a UE that has left the
+        // simulation since: the positions are those of now for all its emissions
+        std::map<MacNodeId, simtime_t> delays;
+        if (log != nullptr) {
+            for (const auto& record : *log) {
+                // no self-interference, no interference from the same cell
+                if (record.info.nodeId == senderId || record.info.cellId == eNbId)
+                    continue;
+                simtime_t delay = SIMTIME_ZERO;
+                if (record.info.phy != nullptr) {
+                    auto [it, inserted] = delays.try_emplace(record.info.nodeId, -1);
+                    if (inserted && binder_->nodeExists(record.info.nodeId))
+                        it->second = record.info.phy->getPropagationDelayTo(enbPhy, carrierFrequency);
+                    if (it->second < SIMTIME_ZERO)
+                        continue;
+                    delay = it->second;
+                }
+                const simtime_t start = record.start + delay, end = record.end + delay;
+                double weight = 0;
+                if (isCqi)
+                    weight = (start <= rxEnd && rxEnd < end) ? 1 : 0;
+                else {
+                    const simtime_t overlap = std::min(rxEnd, end) - std::max(rxEnd - rxDuration, start);
+                    if (overlap > SIMTIME_ZERO)
+                        weight = overlap / rxDuration;
+                }
+                if (weight == 0)
+                    continue;
+                // the emitter itself: background UEs of different cells share ids
+                auto interferer = std::find_if(overlapping.begin(), overlapping.end(), [&](const OverlappingInterferer& o) {
+                    return o.info->nodeId == record.info.nodeId && o.info->dir == record.info.dir
+                           && o.info->phy == record.info.phy && o.info->trafficGen == record.info.trafficGen;
+                });
+                if (interferer == overlapping.end())
+                    interferer = overlapping.insert(overlapping.end(), OverlappingInterferer{&record.info, {}});
+                interferer->records.emplace_back(&record, weight);
+            }
+        }
+        // band by band, and once per band and interferer, as the slot-relative
+        // lookup, also when two emissions of the interferer overlap the reception:
+        // a path-loss model may draw random numbers on every call (e.g. the
+        // environment height of the TR 38.901 UMa model)
+        for (unsigned int i = 0; i < numBands_ && !overlapping.empty(); i++) {
+            if (!isCqi && !rbmap.empty() && rbmap.at(MACRO).at(i) == 0)
+                continue;
+            for (const auto& o : overlapping) {
+                double weight = 0;
+                for (const auto& [record, recordWeight] : o.records) {
+                    if (std::binary_search(record->bands.begin(), record->bands.end(), (Band)i))
+                        weight += recordWeight;
+                }
+                if (weight == 0)
+                    continue;
+                const InterfererInfo interferer = describeInterferer(*o.info);
+                RadioLink interferenceLink = cellularLink(interferer.nodeId, UL, interferer.coord, false);
+                interferenceLink.txAntennaGain = antennaGainUe_;
+                interferenceLink.rxAntennaGain = antennaGainEnB_;
+                configureAntennaGains(interferenceLink);
+                double rxPwr = interferer.txPwr - cableLoss_ + interferenceLink.txAntennaGain + interferenceLink.rxAntennaGain;
+                double att = getAttenuation(interferenceLink);
+                (*interference)[i] += weight * dBmToLinear(rxPwr - att);//(dBm-dB)=dBm
+
+                for (const auto& [record, recordWeight] : o.records) {
+                    if (std::binary_search(record->bands.begin(), record->bands.end(), (Band)i))
+                        EV << NOW << " StochasticChannelModel::computeUplinkInterference - Interference from UE: " << interferer.nodeId
+                           << " emitted at " << record->start << " (weight " << recordWeight << ") on band[" << i << "] -int[" << (*interference)[i] << "]" << endl;
+                }
+            }
+        }
+    }
+    else if (isCqi) {// check slot occupation for this TTI
         ulTransmissionMap = binder_->getUlTransmissionMap(carrierFrequency, CURR_TTI);
         if (ulTransmissionMap != nullptr && !ulTransmissionMap->empty()) {
             for (unsigned int i = 0; i < numBands_; i++) {
@@ -1724,8 +1968,12 @@ bool StochasticChannelModel::computeUplinkInterference(MacNodeId eNbId, MacNodeI
                     EV << NOW << " StochasticChannelModel::computeUplinkInterference - Interference from UE: " << ueId << "(dir " << dirToA(dir) << ") on band[" << i << "]" << endl;
 
                     // get rx power and attenuation from this UE
-                    double rxPwr = txPwr - cableLoss_ + antennaGainUe_ + antennaGainEnB_;
-                    double att = getAttenuation(ueId, UL, ueCoord, false);
+                    RadioLink interferenceLink = cellularLink(ueId, UL, ueCoord, false);
+                    interferenceLink.txAntennaGain = antennaGainUe_;
+                    interferenceLink.rxAntennaGain = antennaGainEnB_;
+                    configureAntennaGains(interferenceLink);
+                    double rxPwr = txPwr - cableLoss_ + interferenceLink.txAntennaGain + interferenceLink.rxAntennaGain;
+                    double att = getAttenuation(interferenceLink);
                     (*interference)[i] += dBmToLinear(rxPwr - att);//(dBm-dB)=dBm
 
                     EV << "\t band " << i << "/pwr[" << rxPwr - att << "]-int[" << (*interference)[i] << "]" << endl;
@@ -1765,8 +2013,12 @@ bool StochasticChannelModel::computeUplinkInterference(MacNodeId eNbId, MacNodeI
                     EV << NOW << " StochasticChannelModel::computeUplinkInterference - Interference from UE: " << ueId << "(dir " << dirToA(dir) << ") on band[" << i << "]" << endl;
 
                     // get tx power and attenuation from this UE
-                    double rxPwr = txPwr - cableLoss_ + antennaGainUe_ + antennaGainEnB_;
-                    double att = getAttenuation(ueId, UL, ueCoord, false);
+                    RadioLink interferenceLink = cellularLink(ueId, UL, ueCoord, false);
+                    interferenceLink.txAntennaGain = antennaGainUe_;
+                    interferenceLink.rxAntennaGain = antennaGainEnB_;
+                    configureAntennaGains(interferenceLink);
+                    double rxPwr = txPwr - cableLoss_ + interferenceLink.txAntennaGain + interferenceLink.rxAntennaGain;
+                    double att = getAttenuation(interferenceLink);
                     (*interference)[i] += dBmToLinear(rxPwr - att);//(dBm-dB)=dBm
 
                     EV << "\t band " << i << "/pwr[" << rxPwr - att << "]-int[" << (*interference)[i] << "]" << endl;

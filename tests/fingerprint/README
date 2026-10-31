@@ -11,6 +11,48 @@ has not changed.
 
 Fingerprints are fragile to NED changes and parameter value changes.
 
+The NTN baselines were intentionally changed on 2026-10-28 after correcting
+shared LOS/SF ownership, endpoint gains, NTN phase accumulation, the LEO pass
+surface speed, default Doppler policy and service-link flight time. Independent
+formula and module assertions were verified first; see doc/ntn-tr38811-audit.md.
+The deterministic received SINR is unchanged, and the explicit zero-delay
+SatelliteLink control reproduces its former full fingerprint. Fingerprints
+alone do not validate the physical channel or protocol timing.
+
+The corrections of 2026-10-29 (doc/ntn-tr38811-audit.md, section 1) have
+these effects, measured by running the whole suite with this tree and with
+`main` on the same machine:
+
+- 219 of the 222 configurations shared with `main` give fingerprints
+  identical to `main` in all four ingredients, including the 50 whose `sz`
+  had moved because the NTN refactoring changed the floating-point rounding
+  of the terrestrial Jakes phase; that expression is restored. UMa-38901-Ntn
+  and RMa-38901-Ntn equal UMa-38901 and RMa-38901.
+- MultiCarrier-CBR-UL and SingleCarrier-CBR-UL (simulations/nr/test_multiCarrier)
+  and UrbanNetwork (simulations/nr/videostreaming_dataset_generator) change
+  intentionally. In them a UE built UL MAC PDUs for grants while all its
+  H-ARQ processes were busy, and `main` discarded those PDUs with their data
+  (61, 37 and 3 PDUs in the fingerprinted time); the UE now keeps the data
+  queued. The CBR receivers of the two test_multiCarrier runs get 4,966,000
+  instead of 4,840,000 and 4,084,000 instead of 3,996,000 bytes. Their stored
+  values were recorded by CI and are not reproduced on the reviewing machine
+  even by `main` (all four ingredients differ there), so they were left
+  unchanged and must be re-recorded by CI.
+- SatelliteLink and LeoPass change through the UE-local slot timing of the
+  NR MAC (`slotAlignment`); their new baselines were recorded after the
+  delay and arrival-timing assertions of the module tests passed. With
+  `**.slotAlignment=false` SatelliteLink reproduces its previous baseline,
+  and LeoPass its previous `tplx`, `tilx` and `~tNl`; LeoPass's `sz` then
+  differs only through the restored Jakes rounding of its terrestrial cell
+  (a build with the previous expression reproduces all four ingredients).
+  The examples' 32 H-ARQ processes do not change either fingerprint.
+- The later corrections of the same day (interference with flight time,
+  the UE MAC's periodicBSR-Timer and the NtnChannelModel fixes) change no
+  fingerprint: all 226 runs of both CSV files are identical to the tree
+  before them. The interference change acts only with flight time and more
+  than one cell allocating; the periodic BSR is off by default, and the NTN
+  examples that enable it carry downlink traffic only.
+
 When a fingerprint test fails, the simulation's correctness has to be
 verified by some other means, and the fingerprints in the tests
 updated.
@@ -59,3 +101,138 @@ Notes on INET/OMNeT++ versions:
 
 - **Release and debug agree**: the release and the debug build produce the
   same fingerprints, which is why CI can check both against these baselines.
+
+Initial correction snapshot verified on 2026-10-31
+-------------------------------------------------
+
+The reported-path NTN shadowing and released-link MAC state corrections
+intentionally change LeoPass to
+3bb4-836e/tplx;8962-8739/tilx;bb52-e429/~tNl;b3b9-2579/sz.
+This was recorded only after independent start/stop/path and lifecycle
+regressions passed. SatelliteLink is unchanged. The new second-carrier,
+zero-delay mixed-numerology and future-history regressions check correctness
+that these single-UE examples cannot cover.
+
+FileTransfer-DL_UL in simulations/lte/test_handover and MultiCell-CBR-UL in
+simulations/nr/test_numerology also differ from local main. The earlier
+categorical attribution of both differences to MAC lifecycle/H-ARQ corrections
+was not established and is withdrawn. Both FileTransfer runs deliver
+2,526,168 receiver-application bytes within the fingerprinted 15 seconds;
+that equality does not isolate its changed event trajectory. Selective
+controls do: FileTransfer-DL_UL returns to main's fingerprint exactly when
+only the released-link state reset of LteMacUe::deleteQueues is disabled in a
+scratch copy (the stale-handover correction). MultiCell-CBR-UL changes only through two MAC fixes together. Selective controls in scratch copies give main's 19d7-e195 only with both the released-link reset of LteMacUe::deleteQueues and the UL scheduler guard against granting a UE with no free receive process reverted (6240-9596 and c1d8-38a1 with one reverted). After its handover the UE's H-ARQ process now equals the new gNB's, where main is offset by two. The emission-window interference is inactive at u=0, so the earlier attribution to it was wrong. The other
+intentional main differences remain MultiCarrier-CBR-UL, SingleCarrier-CBR-UL
+and UrbanNetwork from the earlier no-free-HARQ correction. Local main does
+not reproduce their stored fingerprints either; these terrestrial rows are
+left for the matching CI environment to re-record, rather than replacing
+its expected results with local values.
+
+Fresh builds of that snapshot on the same machine produced identical
+fingerprints for 217 of the 222 configurations shared with main; the five
+differences are listed above. All 226 configurations finished without runtime
+errors. The updated two NTN rows passed; 212 stored rows differed on this
+machine, as 210 of main's 222 did. UMa/RMa-38901-Ntn equalled their
+original-model controls, including the shared statistics mismatch against
+the stored values. These are historical snapshot results, not acceptance
+results for the subsequent interference correction.
+
+Subsequent shared-code review
+-----------------------------
+
+The existing MultiCell-CBR-UL fingerprint selects only u=0 (equal
+numerologies). The independent review also ran u=1..4 before the subsequent
+resolution: mean UL delay was 12.53--15.23 ms versus 6.21--8.69 ms on main,
+and mean UL H-ARQ error rate was 0.0494--0.0537 versus 0.0135--0.0241.
+Received throughput remained near the 40,000-B/s offered load. These
+pre-resolution measurements exposed a shared-behavior change that was then
+unvalidated (validated below); they are not expected values to copy into new
+baselines.
+
+With both UL and DL interference disabled, the reviewed tree and main had
+identical fingerprints at u=0 and u=2. This establishes interference
+dependence, not the exact contribution of every code change; in particular
+the mixed-numerology timed-history trigger is inactive at u=0. The audit's
+initial MAC attribution therefore cannot explain this evidence. New
+mixed-numerology fingerprint rows must follow independent emitted-frame
+checks and a verified run, rather than being recorded simply to accept the
+observed difference. The audit records the exact reference and limits of
+those checks.
+
+Those emitted-frame checks now exist and pass: the TerrestrialInterferenceMu1..4
+module tests independently recompute every DL/UL data and CQI interference
+term of an eight-UE terrestrial scenario with numerologies 0 and 1..4. The
+u=1..4 values above describe the pre-motion-change behavior reproduced by
+motionSource="positionHistory". They do not describe the later default
+"mobility": a 10-s u=2 control gives mean delay 21.33 ms and mean UL H-ARQ
+error 0.1111, against 13.13 ms and 0.0526 in compatibility mode. The
+deterministic oracle does not calibrate those larger moving-UE statistics.
+No u=1..4 rows were added: like the other terrestrial rows, they must be
+recorded in the CI environment (see below).
+
+Floating-point contraction and NTN baselines (arm64)
+----------------------------------------------------
+
+OMNeT++'s release flags include -ffp-contract=off; the debug flags use the
+compiler default, which on arm64 fuses multiply-adds into FMA instructions.
+On the reviewing machine (macOS, arm64) a debug build of the 2026-10-31 tree
+with `make MODE=debug CFLAGS_EXTRA=-ffp-contract=off` (INET unchanged)
+reproduces 26 stored rows in all four ingredients, against 14 for the normal
+debug build. 12 rows match in both builds; 14 match only without contraction
+(13 rows of simulations/lte/d2d and simulations/nr/d2d, and
+nr/standalone_drb); 2 match only with it (LeoPass, recorded locally, and
+lte/d2d SinglePair-modeSwitching). Both builds reproduce the same 179
+trajectories (`tplx`, `tilx`, `~tNl`). The stored CI values were thus most
+likely computed without contraction: "release and debug agree" holds on the
+CI platform, not for a debug build on arm64.
+
+SatelliteLink passes with and without contraction. LeoPass keeps its
+trajectory but its `sz` becomes 8f1c-6d79 without contraction, against the
+stored b3b9-2579 recorded with the arm64 debug build. The LeoPass baseline
+therefore cannot pass a release-mode check, and is not expected to pass CI,
+until it is re-recorded in the CI environment, like the terrestrial rows
+above. The contraction-free value is not a substitute for that recording:
+the same build still misses 200 stored rows, so it does not reproduce the CI
+environment.
+
+Reported-motion Doppler (2026-10-31)
+------------------------------------
+
+The channel models' new default `motionSource="mobility"` takes the Jakes
+phase and the shadowing decorrelation of moving UEs from the velocities their
+mobility models report, instead of the speed estimated from the positions at
+the last two channel evaluations (zero between mobility updates, a spike after
+each). See doc/ntn-channel-model.md, section "Doppler", and the module test
+TerrestrialDoppler, which checks the new phase independently.
+
+With `**.motionSource="positionHistory"` all 226 runs reproduce the tree before
+the change in all four ingredients. With the default, 61 runs change on the
+arm64 debug build, all with moving UEs:
+
+- channelmodel (24): InH/UMi/UMa/RMa/SMa of all three studies, Penetration-36873,
+  PenetrationLow/High-38901, Rayleigh-38901, Anisotropic-36873,
+  TallUe-38901/-36873, UMa-38901-Ntn, RMa-38901-Ntn
+- lte/d2d_multihop: MultihopD2D, MultihopD2D-Trickle
+- lte/demo: SchedulersTest r0 and r12, VoIP, VoIP-DL, VoIP-AM
+- lte/tutorial: SingleCell-DL, SingleCell-DL-OnDemandDrb, SingleCell-UL
+- nr/d2d: SinglePair-modeSwitching-TCP/-UDP, ChannelModel-DynamicLos
+- nr/ethernet: Ethernet-Handover; nr/unstructured: Unstructured-Handover
+- nr/mec: MultiMec, MultiOperator_MultiMec, MultiOperator_SingleMec,
+  RnisTest, and singleMecHost BgGeneratorApp, LoadGenerator,
+  OneFg_NindependentMecApps, SingleMec, ThreeFg_NindependentMecApps
+- nr/standalone_multicell: CBR-DL, CBR-UL, CBR-DL-IPv6 r1
+- nr/test_multiCarrier and nr/test_numerology: all four runs of each
+- nr/videostreaming_dataset_generator: UrbanNetwork
+- ntn: LeoPass, now 5990-aa67/tplx;f41f-93c7/tilx;ee01-2eb8/~tNl;724b-d055/sz
+
+The other 165 runs are identical: static UEs (SatelliteLink, FixedLos-38901,
+multicell), fading and shadowing off (test_handover, dualConnectivity_multicell),
+or no dependence of the trajectory on the channel draws. UMa/RMa-38901-Ntn
+still equal UMa/RMa-38901. A debug build with `-ffp-contract=off` keeps every
+trajectory (`tplx`, `tilx`, `~tNl`) of the normal debug build, and LeoPass's
+new value in all four ingredients.
+
+The stored values in simulations.csv and simulations_d2d.csv were not
+replaced: the stored terrestrial rows are CI recordings that this machine
+does not reproduce, so the 61 rows, LeoPass included, must be re-recorded in
+the CI environment after this change is accepted.

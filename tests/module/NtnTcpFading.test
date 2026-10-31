@@ -1,0 +1,55 @@
+%description:
+A complete TCP transfer through a moving NTN UE with shadowing and Jakes
+fading on, service-link flight time, UE-local slot timing and the recommended
+32 H-ARQ processes on both ends. Fading makes H-ARQ retransmissions and
+saturated-UL states (TCP ACKs) occur while the flight round trip keeps the
+processes busy. This is a delivery regression, not calibration of NTN
+protocol timing or TCP performance.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 6s
+output-scalar-file = results.sca
+**.scalar-recording = true
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.gnb.cellularNic.mac.harqProcesses = 32
+*.ue[*].cellularNic.nrMac.harqProcesses = 32
+*.gnb.mobility.initialX = 0m
+*.gnb.mobility.initialY = 0m
+*.gnb.mobility.initialZ = 600km
+*.ue[*].mobility.typename = "LinearMobility"
+*.ue[*].mobility.initialX = 20km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+*.ue[*].mobility.speed = 30mps
+*.ue[*].mobility.initialMovementHeading = 0deg
+**.mobility.constraintAreaMaxX = 2000km
+**.mobility.constraintAreaMaxZ = 1000km
+**.shadowing = true
+**.fading = true
+**.antennaGainSatellite = 30dBi
+**.antennaGainUeSatellite = 0dBi
+**.eNodeBTxPower = 46dBm
+**.ueTxPower = 46dBm
+*.ue[*].numApps = 1
+*.server.numApps = 1
+*.server.app[0].typename = "TcpSessionApp"
+*.server.app[0].connectAddress = "ue[0]"
+*.server.app[0].connectPort = 4000
+*.server.app[0].tOpen = 0.01s
+*.server.app[0].tSend = 0.05s
+*.server.app[0].sendBytes = 50000B
+*.server.app[0].tClose = 5.8s
+*.ue[*].app[0].typename = "TcpSinkApp"
+*.ue[*].app[0].localPort = 4000
+include ../../lib/defaults.ini
+
+%postrun-command: python3 ../../lib/check_ntn_tcp.py results.sca > verdict.txt
+
+%contains: verdict.txt
+NTN TCP delivered 50000 bytes PASS

@@ -12,9 +12,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 #include <inet/common/stlutils.h>
 #include <inet/networklayer/common/L3AddressResolver.h>
+#include <inet/mobility/contract/IMobility.h>
 
 #include "simu5g/common/binder/Binder.h"
 #include "simu5g/corenetwork/userPlaneNodeControl/UserPlaneNodeControl.h"
@@ -56,6 +58,12 @@ void Binder::registerCarrier(GHz carrierFrequency, unsigned int carrierNumBands,
         EV << "Binder::registerCarrier - Registered component carrier @ " << carrierFrequency << "GHz" << endl;
 
         carrierFreqToNumerologyIndex_[carrierFrequency] = numerologyIndex;
+
+        if (std::any_of(componentCarriers_.begin(), componentCarriers_.end(),
+                [&](const auto& carrier) { return carrier.second.numerologyIndex != numerologyIndex; })) {
+            mixedNumerologies_ = true;
+            enableInterferenceHistory();
+        }
 
         // add new (empty) entry to carrierUeMap
         carrierUeMap_[carrierFrequency] = {};
@@ -259,6 +267,15 @@ void Binder::unregisterNode(MacNodeId id)
             }
         }
     }
+    // and from the UL transmission log
+    for (auto& [carrier, log] : ulTransmissionLog_) {
+        for (auto itr = log.begin(); itr != log.end(); ) {
+            if (itr->info.nodeId == id)
+                itr = log.erase(itr);
+            else
+                ++itr;
+        }
+    }
 
     // Tell the rest of the model, so that state this Binder does not own can be purged too.
     // Everything keyed by node id has the same problem: a departed id that stays behind is
@@ -324,6 +341,12 @@ inline ostream& operator<<(ostream& os, const BgTrafficManagerInfo& info) { retu
 void Binder::initialize(int stage)
 {
     if (stage == inet::INITSTAGE_LOCAL) {
+        const double configuredDelay = par("interferenceHistoryMaxDelay").doubleValue();
+        if (!std::isfinite(configuredDelay) || (configuredDelay < 0 && configuredDelay != -1)
+                || configuredDelay >= SIMTIME_MAX.dbl() / 2 - 3 * TTI)
+            throw cRuntimeError("Binder: interferenceHistoryMaxDelay must be -1s (automatic) or a finite "
+                                "nonnegative delay whose retention horizon fits simulation time");
+        configuredInterferenceMaxDelay_ = SimTime(configuredDelay);
         phyPisaData.setBlerShift(par("blerShift"));
         networkName_ = getSystemModule()->getName();
 
@@ -353,6 +376,80 @@ void Binder::initialize(int stage)
         WATCH(multicastAddrToDestId_);
         WATCH(multicastDestIdToAddr_);
     }
+    else if (stage == inet::NUM_INIT_STAGES - 1)
+        initializeInterferenceHistoryBound();
+}
+
+void Binder::initializeInterferenceHistoryBound()
+{
+    bool potentialDelay = false;
+    for (const auto *enb : enbList_) {
+        auto *phy = dynamic_cast<PhyBase *>(getPhyByNodeId(enb->id));
+        if (phy != nullptr)
+            for (const auto& [carrier, model] : phy->getChannelModels())
+                potentialDelay = potentialDelay || model->mayAddPropagationDelay();
+    }
+    const bool explicitLimit = configuredInterferenceMaxDelay_ >= SIMTIME_ZERO;
+    mayHaveFlightTime_ = potentialDelay || explicitLimit;
+    interferenceHistory_ = mixedNumerologies_ || mayHaveFlightTime_;
+    interferenceBoundsReady_ = true;
+    if (!mayHaveFlightTime_) {
+        interferenceDelayBound_ = SIMTIME_ZERO;
+        return;
+    }
+    if (explicitLimit) {
+        interferenceDelayBound_ = configuredInterferenceMaxDelay_;
+        return;
+    }
+    // The service-link geometries are either Cartesian or use an Earth sphere.
+    // Every future endpoint is inside its mobility constraint box. The union's
+    // diagonal bounds the Cartesian distance; 2R plus its vertical extent bounds
+    // any spherical slant range, including the mixed compatibility geometry.
+    // Stationary mobility has a fixed position even if its box is unspecified.
+    Coord minimum(INFINITY, INFINITY, INFINITY), maximum(-INFINITY, -INFINITY, -INFINITY);
+    bool bounded = true, found = false;
+    auto include = [&](MacNodeId id) {
+        auto *phy = dynamic_cast<PhyBase *>(getPhyByNodeId(id));
+        if (phy == nullptr)
+            return;
+        auto *mobility = dynamic_cast<IMobility *>(getNodeModule(id)->getSubmodule("mobility"));
+        Coord low = phy->getCoord(), high = low;
+        if (mobility != nullptr && mobility->getMaxSpeed() != 0) {
+            low = mobility->getConstraintAreaMin();
+            high = mobility->getConstraintAreaMax();
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            const double lo = axis == 0 ? low.x : axis == 1 ? low.y : low.z;
+            const double hi = axis == 0 ? high.x : axis == 1 ? high.y : high.z;
+            if (!std::isfinite(lo) || !std::isfinite(hi) || hi < lo)
+                bounded = false;
+        }
+        minimum.x = std::min(minimum.x, low.x);
+        minimum.y = std::min(minimum.y, low.y);
+        minimum.z = std::min(minimum.z, low.z);
+        maximum.x = std::max(maximum.x, high.x);
+        maximum.y = std::max(maximum.y, high.y);
+        maximum.z = std::max(maximum.z, high.z);
+        found = true;
+    };
+    for (const auto *enb : enbList_)
+        include(enb->id);
+    for (const auto *ue : ueList_)
+        include(ue->id);
+    if (!bounded || !found) {
+        throw cRuntimeError("Binder: a platform may add radio flight time, but its future link range is not "
+                            "bounded by finite mobility regions; set interferenceHistoryMaxDelay to a finite "
+                            "maximum flight time (for example 0.2s for a study bounded to that delay)");
+    }
+    const Coord extent = maximum - minimum;
+    const double range = std::max(extent.length(), 2 * 6371000.0 + extent.z);
+    if (!std::isfinite(range) || range / SPEED_OF_LIGHT >= SIMTIME_MAX.dbl() / 2 - 3 * TTI) {
+        throw cRuntimeError("Binder: mobility regions exceed a finite interference-history horizon; "
+                            "set interferenceHistoryMaxDelay to the study's supported maximum flight time");
+    }
+    // Round upward by a simulation-time tick, so the bound cannot be violated
+    // solely by the rounding of a legitimate flight time.
+    interferenceDelayBound_ = SimTime(range / SPEED_OF_LIGHT) + SimTime::fromRaw(1);
 }
 
 void Binder::finish()
@@ -601,6 +698,7 @@ void Binder::storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMa
     }
 
     lastUplinkTransmission_ = NOW;
+    logUlTransmission(carrierFreq, info, antenna, rbMap);
 }
 
 void Binder::storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMap, MacNodeId nodeId, MacCellId cellId, TrafficGeneratorBase *trafficGen, Direction dir)
@@ -631,6 +729,35 @@ void Binder::storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMa
     }
 
     lastUplinkTransmission_ = NOW;
+    logUlTransmission(carrierFreq, info, antenna, rbMap);
+}
+
+void Binder::logUlTransmission(GHz carrierFreq, const UeAllocationInfo& info, Remote antenna, RbMap& rbMap)
+{
+    if (!interferenceHistory_)
+        return;
+    // emitted now, for one slot of the carrier (the frame duration PhyBase sets)
+    UlTransmissionRecord record;
+    record.start = NOW;
+    record.end = NOW + getSlotDurationFromNumerologyIndex(getNumerologyIndexFromCarrierFreq(carrierFreq));
+    record.info = info;
+    for (const auto& [band, allocation] : rbMap[antenna]) {
+        if (allocation > 0)
+            record.bands.push_back(band);
+    }
+    if (record.bands.empty())
+        return;
+    auto& log = ulTransmissionLog_[carrierFreq];
+    log.push_back(record);
+    const simtime_t oldest = NOW - getInterferenceHistoryHorizon();
+    while (!log.empty() && log.front().end < oldest)
+        log.pop_front();
+}
+
+const std::deque<Binder::UlTransmissionRecord> *Binder::getUlTransmissionLog(GHz carrierFreq) const
+{
+    auto it = ulTransmissionLog_.find(carrierFreq);
+    return it != ulTransmissionLog_.end() ? &it->second : nullptr;
 }
 
 const std::vector<std::vector<UeAllocationInfo>> *Binder::getUlTransmissionMap(GHz carrierFreq, UlTransmissionMapTTI t)

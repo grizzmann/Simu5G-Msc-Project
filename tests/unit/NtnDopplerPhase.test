@@ -1,0 +1,36 @@
+%description:
+Time-varying Doppler phase is a frequency integral. Constant frequency,
+linear chirps, the zero at closest approach and same-time changes are checked
+at different simulation epochs. These are independent analytic integrals,
+not fingerprints of the implementation.
+
+%includes:
+#include "PathLossTestUtil.h"
+#include "simu5g/stack/phy/channelmodel/DopplerPhase.h"
+
+%activity:
+simu5g::unittest::CaseRecorder check(this, 1e-6);
+for (double epoch : {0.0, 10.0, 1000000.0}) {
+    simu5g::DopplerPhase constant, chirp, zenith;
+    for (int i = 0; i <= 100; ++i) {
+        const double t = i / 100.0;
+        check.expectValue("constant frequency", constant.advance(epoch + t, 5000), 5000 * t);
+        check.expectValue("linear chirp", chirp.advance(epoch + t, 100 + 200 * t), 100 * t + 100 * t * t);
+        // f(t)=100*|t-0.5|. The sample at the cusp splits the integral.
+        const double integral = t <= 0.5 ? 50 * t - 50 * t * t : 12.5 + 50 * (t - 0.5) * (t - 0.5);
+        check.expectValue("closest approach", zenith.advance(epoch + t, 100 * std::fabs(t - 0.5)), integral);
+    }
+}
+simu5g::DopplerPhase step;
+check.expectValue("initial phase", step.advance(100, 50), 0);
+check.expectValue("phase before velocity change", step.advance(101, 50), 50);
+check.expectValue("continuous phase at change", step.advance(101, 5000), 50);
+check.expectValue("phase after velocity change", step.advance(102, 5000), 5050);
+check.expectValue("same-time repeated query", step.advance(102, 5000), 5050);
+check.summary();
+
+%contains: stdout
+modelchecks=914 modelfailures=0
+
+%not-contains: stdout
+FAILED

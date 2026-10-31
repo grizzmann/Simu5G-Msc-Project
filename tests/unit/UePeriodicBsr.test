@@ -1,0 +1,112 @@
+%description:
+
+The periodicBSR-Timer of the UE MAC (TS 36.321 / TS 38.321 5.4.5): it is
+started or restarted whenever a BSR is generated, and its expiry triggers a
+Periodic BSR, which the next new transmission carries. Without it a UE
+reports its buffer only after a won RAC, so data that arrives while the UE is
+being served for an earlier report stays unknown to the eNB/gNB until another
+RAC exchange -- two extra round trips on a satellite link.
+
+Checked here: the conversion of the configured period to whole TTIs (rounded
+up, at least one TTI, zero = infinity), that the timer does not run before the
+first report, expires after exactly its length, triggers once, is restarted by
+every generated BSR, and that a zero period (the default) never triggers.
+
+%includes:
+#include <stdexcept>
+#include "SchedulerTestUtil.h"
+#include "MacTestStubs.h"
+
+%global:
+using namespace simu5g;
+using namespace simu5g::unittest;
+
+// ticks until the timer triggers, or -1 if it does not within limit ticks
+static int ticksToTrigger(StubUeMac *mac, int limit)
+{
+    for (int i = 1; i <= limit; i++)
+        if (mac->tickPeriodicBsrTimer())
+            return i;
+    return -1;
+}
+
+%activity:
+Checker c;
+const int SDU = 100;
+
+// ==== configured period -> TTIs =========================================
+
+c.expectValue("0s is infinity: no timer", StubUeMac::periodicBsrTimerTtis(0.0, 0.5e-3), 0);
+c.expectValue("sf10 at 0.5 ms slots is 20 TTIs", StubUeMac::periodicBsrTimerTtis(10e-3, 0.5e-3), 20);
+c.expectValue("sf10 at 1 ms TTIs is 10 TTIs", StubUeMac::periodicBsrTimerTtis(10e-3, 1e-3), 10);
+c.expectValue("sf10 at 0.125 ms slots is 80 TTIs", StubUeMac::periodicBsrTimerTtis(10e-3, 0.125e-3), 80);
+c.expectValue("sf1 at 1 ms TTIs is 1 TTI", StubUeMac::periodicBsrTimerTtis(1e-3, 1e-3), 1);
+c.expectValue("a period that is not a whole number of TTIs is rounded up",
+        StubUeMac::periodicBsrTimerTtis(2.5e-3, 1e-3), 3);
+c.expectValue("a period shorter than a TTI still lasts one TTI",
+        StubUeMac::periodicBsrTimerTtis(0.3e-3, 0.5e-3), 1);
+{
+    bool thrown = false;
+    try {
+        StubUeMac::periodicBsrTimerTtis(-1e-3, 1e-3);
+    }
+    catch (std::exception& e) {
+        thrown = true;
+    }
+    c.check("a negative period is rejected", thrown);
+}
+
+// ==== the timer =========================================================
+
+{
+    // not started before a BSR is generated
+    StubUeMac *mac = new StubUeMac();
+    mac->setPeriodicBsrTimerTtis(3);
+    c.expectValue("the timer does not run before the first BSR", ticksToTrigger(mac, 100), -1);
+    c.check("and triggers nothing", !mac->bsrTriggered());
+    delete mac;
+}
+{
+    StubUeMac *mac = new StubUeMac();
+    MacCid a = mac->addConnection(1, Lcg(0), UL);
+    mac->queueSdus(a, 2, SDU);
+    mac->setPeriodicBsrTimerTtis(3);
+
+    auto pdu = inet::makeShared<LteMacPdu>();
+    c.expectValue("the generated BSR reports the backlog", mac->appendBsr(pdu), 2 * SDU + RLC_HEADER_UM);
+    c.check("generating a BSR leaves none pending", !mac->bsrTriggered());
+    c.expectValue("a BSR starts the timer, which expires after its length", ticksToTrigger(mac, 100), 3);
+    c.check("its expiry triggers a Periodic BSR", mac->bsrTriggered());
+    c.expectValue("an expired timer stays stopped until the next BSR", ticksToTrigger(mac, 100), -1);
+    c.check("and the Periodic BSR stays pending until one is generated", mac->bsrTriggered());
+
+    // every generated BSR restarts the timer
+    auto pdu2 = inet::makeShared<LteMacPdu>();
+    mac->appendBsr(pdu2);
+    c.check("the Periodic BSR is consumed by the generated BSR", !mac->bsrTriggered());
+    mac->tickPeriodicBsrTimer();
+    mac->tickPeriodicBsrTimer();
+    auto pdu3 = inet::makeShared<LteMacPdu>();
+    mac->appendBsr(pdu3);
+    c.expectValue("a BSR generated while the timer runs restarts it", ticksToTrigger(mac, 100), 3);
+    delete mac;
+}
+{
+    // the default: infinity
+    StubUeMac *mac = new StubUeMac();
+    MacCid a = mac->addConnection(1, Lcg(0), UL);
+    mac->queueSdus(a, 1, SDU);
+    auto pdu = inet::makeShared<LteMacPdu>();
+    mac->appendBsr(pdu);
+    c.expectValue("with periodicBsrTimer=0s no Periodic BSR is ever triggered", ticksToTrigger(mac, 100000), -1);
+    c.check("and nothing is pending", !mac->bsrTriggered());
+    delete mac;
+}
+
+c.summary();
+
+%contains: stdout
+modelchecks=20 modelfailures=0
+
+%not-contains: stdout
+FAILED

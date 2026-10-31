@@ -15,6 +15,7 @@
 
 #include "simu5g/common/LteDefs.h"
 #include "simu5g/stack/phy/channelmodel/ChannelModelBase.h"
+#include "simu5g/stack/phy/channelmodel/NodeMotionRegistry.h"
 
 namespace simu5g {
 
@@ -178,7 +179,11 @@ class StochasticChannelModel : public ChannelModelBase
     // Struct used to store information about Jakes fading
     struct JakesFadingData
     {
+        // cosine and sine of the angle of arrival of each path: relative to the
+        // direction of motion (motionSource "positionHistory", sine unused), or
+        // the azimuth of the horizontal arrival direction in the playground
         std::vector<double> angleOfArrival;
+        std::vector<double> arrivalSine;
         std::vector<simtime_t> delaySpread;
 
         friend std::ostream& operator<<(std::ostream& os, const JakesFadingData& e)
@@ -213,6 +218,21 @@ class StochasticChannelModel : public ChannelModelBase
 
     // If false, disable the collection of SINR statistics, which might be quite time-consuming
     bool collectSinrStatistics_;
+
+    // motionSource: true ("mobility") if the Jakes phase and the shadowing
+    // decorrelation follow the motion the mobility models report, false
+    // ("positionHistory") for the speed computeSpeed() derives from
+    // positionHistory_. Background UEs always use the latter.
+    bool reportedMotion_ = true;
+
+    // The velocities, displacements and travelled distances of the cellular
+    // nodes: one registry per simulation, shared by all channel models that
+    // need it; acquired in initialize(), released by the destructor
+    NodeMotionRegistry *nodeMotion_ = nullptr;
+
+    // Per link of lastComputedSF_ (motionSource "mobility"): the distance the
+    // UE had travelled when its shadowing was last drawn
+    std::map<LinkKey, double> shadowingDistance_;
 
     // Statistics
     static simsignal_t rcvdSinrDlSignal_;
@@ -361,7 +381,29 @@ class StochasticChannelModel : public ChannelModelBase
      * @param cqiDl if true, the jakesMap in the UE side should be used
      * @param isBgUe if true, this is called for a background UE
      */
-    virtual double jakesFading(const LinkKey& key, MacNodeId ownerId, double speed, unsigned int band, bool cqiDl, bool isBgUe = false);
+    virtual double jakesFading(const LinkKey& key, MacNodeId ownerId, double speed, unsigned int band, bool cqiDl, bool isBgUe = false,
+            const inet::Coord *dopplerPhase = nullptr);
+
+    /*
+     * The Doppler phase of the Jakes paths of a link at the current time, as
+     * a horizontal vector W in cycles: path i turns by W.x cos(a_i) + W.y sin(a_i)
+     * (see JakesFadingData::angleOfArrival). Returns false to keep the original
+     * absolute-time expression of jakesFading() and its floating-point
+     * evaluation unchanged (jakesFading() keeps that expression in a statement
+     * of its own, so the compiler contracts it exactly as before; verified
+     * against main on arm64).
+     *
+     * With motionSource "mobility", W = (fc / c) D(t), D(t) being the horizontal
+     * displacement of the UE end of the link integrated from its reported
+     * velocities (NodeMotionRegistry): TR 38.811 v15.4.0 section 6.8.1's phase
+     * 2 pi / lambda * integral of r_rx . v_rx dt, for fixed arrival directions
+     * r_rx = (cos a_i, sin a_i, 0), and the Jakes spectrum of the reported
+     * speed. A base station is taken as fixed.
+     *
+     * @param frequency the Doppler frequency v fc / c of the speed from
+     *        computeFadingSpeed(), for a subclass that integrates it
+     */
+    virtual bool computeJakesPhase(const RadioLink& link, double frequency, inet::Coord& phase);
 
     /*
      * The speed whose Doppler drives the Jakes fading of a link in getRSRP()
@@ -459,11 +501,30 @@ class StochasticChannelModel : public ChannelModelBase
     virtual double getTwoDimDistance(inet::Coord a, inet::Coord b);
 
     /*
-     * Compute speed (m/s) for a given node
+     * Compute speed (m/s) for a given node: with motionSource "mobility" the
+     * speed its mobility model reported (background UEs excepted); otherwise
+     * the distance between 'coord' and the older of the last two positions in
+     * positionHistory_, over the time between them.
      * @param nodeid mac node id of UE
      * @return the speed in m/s
      */
     virtual double computeSpeed(const MacNodeId nodeId, const inet::Coord coord);
+
+    /*
+     * Motion of a node from its mobility reports (see NodeMotionRegistry); zero
+     * for a node that has not reported, or without a registry.
+     */
+    inet::Coord getNodeVelocity(MacNodeId nodeId);
+    double getNodeTravelledDistance(MacNodeId nodeId);
+    inet::Coord getNodeDisplacement(MacNodeId nodeId);
+
+    /*
+     * The channel model of a UE on this carrier, nullptr if the UE is not in
+     * the Binder's UE list. Throws if it is not a StochasticChannelModel or
+     * uses another motionSource, which would let the UE and its base station
+     * evaluate the same fading and shadowing maps differently.
+     */
+    StochasticChannelModel *obtainUeStochasticModel(MacNodeId id);
 
     /*
      * Compute the euclidean distance between the current position and the
@@ -503,6 +564,20 @@ class StochasticChannelModel : public ChannelModelBase
      * otherwise differ in their exclusion rules and antenna-gain terms.
      */
     static InterfererInfo describeInterferer(const UeAllocationInfo& allocation);
+
+    // the delivered frame whose SINR getSINR(frame, lteInfo) is computing
+    const LteAirFrame *evaluatedFrame_ = nullptr;
+
+    /*
+     * Once a PHY has computed a non-zero radio flight time, or registered
+     * carriers use mixed numerologies (Binder::usesTimedInterference()), multi-cell interference is evaluated
+     * against the interferers' emissions that reach the receiver while the
+     * evaluated frame is received there, [end - duration, end], instead of
+     * the slot-relative PREV_TTI/CURR_TTI lookups: the delivered frame's end of
+     * reception, duration and own flight time. False (slot-relative lookups)
+     * for background UEs and outside getSINR(frame, lteInfo).
+     */
+    bool getFlightTimeReception(MacNodeId ueId, simtime_t& end, simtime_t& duration, simtime_t& delay) const;
 
     /*
      * Compute total interference due to eNB coexistence for the DL direction

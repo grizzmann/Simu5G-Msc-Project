@@ -90,6 +90,13 @@ bool LteSchedulerEnbUl::racschedule(GHz carrierFrequency, BandLimitVector *bandL
     if (map_it != racStatus_.end()) {
         RacStatus& racStatus = map_it->second;
         for (const auto& [nodeId, _] : racStatus) {
+            // A request can outlive its UE's attachment (or the UE itself),
+            // particularly with radio flight time. Its AMC state has already
+            // been released, so do not use it to create a grant in the old cell.
+            if (!binder_->nodeExists(nodeId) || binder_->getServingNode(nodeId) != mac_->getMacCellId()) {
+                EV << NOW << " LteSchedulerEnbUl::racschedule - ignoring stale RAC for node " << nodeId << endl;
+                continue;
+            }
             EV << NOW << " LteSchedulerEnbUl::racschedule handling RAC for node " << nodeId << endl;
 
             // apply the allowed-band restriction for this user
@@ -383,6 +390,13 @@ void LteSchedulerEnbUl::removePendingRac(MacNodeId nodeId)
         if (elem_it != item.second.end())
             item.second.erase(nodeId);
     }
+}
+
+void LteSchedulerEnbUl::removeActiveConnections(MacNodeId nodeId)
+{
+    LteSchedulerEnb::removeActiveConnections(nodeId);
+    for (auto& [carrier, status] : harqStatus_)
+        status.erase(nodeId);
 }
 
 } //namespace

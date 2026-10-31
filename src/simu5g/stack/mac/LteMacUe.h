@@ -79,6 +79,11 @@ class LteMacUe : public LteMacBase
     unsigned int bsrRtxTimer_ = 0;
     bool bsrTriggered_ = false;
 
+    // periodicBSR-Timer (NED periodicBsrTimer): its length in TTIs (0: infinity,
+    // no Periodic BSR) and the TTIs left until it expires (0: not running)
+    unsigned int periodicBsrTimerStart_ = 0;
+    unsigned int periodicBsrTimer_ = 0;
+
     /**
      * Reads MAC parameters for UE and performs initialization.
      */
@@ -118,8 +123,28 @@ class LteMacUe : public LteMacBase
     /// The base implementation supports the UL direction only (buffer paired with the serving cell's MAC).
     virtual LteHarqBufferTx *createTxHarqBuffer(MacNodeId destId, Direction dir);
 
+    /// True if this carrier holds a UL grant but the H-ARQ buffer towards the serving
+    /// cell has no completely empty process for a new transmission. Such a grant
+    /// must not be used for new data: SDUs pulled from RLC for it could not be stored
+    /// and would be lost (macPduMake() discards a PDU without a unit), and a BSR-only
+    /// PDU would lose its report. The data stays queued and the BSR stays pending.
+    bool noFreeUlHarqProcess(GHz carrierFrequency);
+
     /// Whether a BSR is waiting to be sent (checked in macPduMake() before appending a BSR control element).
     virtual bool isBsrPending() const { return bsrTriggered_; }
+
+    /// The periodicBSR-Timer length in TTIs for a configured period: rounded up to
+    /// whole TTIs, at least one; zero (infinity) for a zero period. Throws if negative.
+    static unsigned int periodicBsrTimerTtis(omnetpp::simtime_t period, double ttiPeriod);
+
+    /// Starts or restarts the periodicBSR-Timer; called whenever a BSR is generated
+    /// (TS 38.321 5.4.5; this MAC never truncates a BSR, the exception there).
+    void restartPeriodicBsrTimer() { periodicBsrTimer_ = periodicBsrTimerStart_; }
+
+    /// Advances a running periodicBSR-Timer by one TTI. On expiry a Periodic BSR is
+    /// triggered; unlike a Regular BSR it requests no scheduling, i.e. no RAC, and
+    /// waits for the next new transmission. Returns whether it expired now.
+    bool tickPeriodicBsrTimer();
 
     /// The buffer occupancy a BSR reports: every UL connection's virtual-buffer
     /// backlog plus, per connection with backlog, its RLC header. Used by both

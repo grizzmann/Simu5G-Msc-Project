@@ -37,19 +37,16 @@ package simu5g.stack.phy.channelmodel;
 // The elevation-dependent table values are taken at the reference elevation
 // angle nearest to the actual one, as the report prescribes. Interference and
 // the reception decision are those of ~StochasticChannelModel, and so is the
-// fading, but for the Doppler speed of the NTN links (see satelliteDoppler).
-// Channel state (LOS, shadowing, fading) is kept per (UE, platform) pair, so
-// the links of a UE to different platforms are independent.
+// fading, with integrated sampled Doppler phase for NTN links (satelliteDoppler).
+// LOS and shadowing are owned by the UE per (UE, platform) pair on the carrier;
+// DL CQI and reception also share fading and its integrated phase history.
 //
-// This is the large-scale model of section 6.6, and nothing else of the
-// report: the fast fading is the Rayleigh Jakes process of
-// ~StochasticChannelModel (none of the fading models of section 6.7, no
-// Rician LOS component), and the additional components of section 6.8 (the
-// time-varying Doppler phase of 6.8.1 and the Faraday rotation of 6.8.2), the
-// propagation delay of the link, the rain and cloud attenuation and the
-// satellite antenna pattern of section 6.4.1 are not modeled. The motion of a
-// platform enters the fading only through the Doppler speed of the Jakes
-// process (see satelliteDoppler).
+// This is a large-scale model with shared Rayleigh/Jakes fading, without the
+// report's complete section-6.7 models or a Rician LOS component. Sampled
+// frequencies are integrated for NTN phase, but section 6.8.1's complete
+// time-varying NTN channel and receiver tracking are not implemented. Faraday
+// rotation, weather loss and satellite beam patterns remain outside scope.
+// ntnPropagationDelay adds service-link flight time on the actual PHY paths.
 //
 // Use it on both ends of every NTN link: the base-station NIC (channelModelType)
 // and the UE NIC leg on the same carrier (channelModelType, or
@@ -77,7 +74,8 @@ package simu5g.stack.phy.channelmodel;
 //    ntnScenario and satelliteDoppler keep their names, but the two distance
 //    limits are disabled by default;
 //  - the LOS state of the NTN links followed dynamicLos/fixedLos (NLOS by
-//    default); it is now ntnLos, drawn from table 6.6.1-1 by default;
+//    default); it is now ntnLos, with fixed LOS by default. Dynamic mode
+//    draws one shared state from table 6.6.1-1;
 //  - satelliteDoppler takes the velocities from the mobility models;
 //    NRChannelModel_Hybrid differenced the positions it had seen, which gave
 //    zero between two position updates of a node;
@@ -85,11 +83,13 @@ package simu5g.stack.phy.channelmodel;
 //    (TR 38.901 by default); NRChannelModel_Hybrid used TR 36.873;
 //  - the tables are read at the nearest reference angle and the geometry is
 //    spherical; interpolateElevationTables = true and
-//    ntnGeometry = "flatElevationSphericalRange" reproduce 1.3.0, both the
+//    ntnGeometry = "flatElevationSphericalRange" reproduce 1.3.0 geometry, both the
 //    path loss and the Doppler speed of satelliteDoppler (eq. 13 on the
 //    playground vectors). With the default spherical geometry the Doppler
 //    speed is eq. 13 on the sphere instead, up to 9.4% above 1.3.0's for the
 //    same mobility configuration;
+//  - phase integration and service-link delay are corrections to the old
+//    simulator behavior; geometry compatibility does not reproduce old runs;
 //  - the minimum elevation, fixed at 10 degrees in 1.3.0, is minElevationAngle.
 //
 simple NtnChannelModel extends StochasticChannelModel
@@ -126,7 +126,7 @@ simple NtnChannelModel extends StochasticChannelModel
         // -- e.g. to the LOS operation the report assumes for a UE communicating
         // via satellite (section 7.1). The dynamicLos and fixedLos of the
         // terrestrial links do not apply to NTN links.
-        string ntnLos @enum("dynamic","los","nlos") = default("dynamic");
+        string ntnLos @enum("dynamic","los","nlos") = default("los");
 
         // How the flat playground is mapped onto the report's spherical Earth
         // (radius 6371 km, section 6.3) to obtain the elevation angle and the
@@ -183,9 +183,9 @@ simple NtnChannelModel extends StochasticChannelModel
         // and what Simu5G 1.3.0 used)
         double losElevationDecorrelation @unit(deg) = default(10deg);
 
-        // Antenna gain of the NTN platform
+        // Physical platform gain, read from the platform model by all evaluators
         double antennaGainSatellite @unit(dBi) = default(25dBi);
-        // Antenna gain of the UE towards an NTN platform
+        // Physical terminal gain, read from the actual UE model
         double antennaGainUeSatellite @unit(dBi) = default(5dBi);
 
         // Coverage of the NTN links: a link to a platform seen below this
@@ -226,7 +226,15 @@ simple NtnChannelModel extends StochasticChannelModel
         // motion, common to all paths since they leave the platform with no
         // angular spread (table note 8 of section 6.7.2), is a shift of the
         // carrier to be compensated rather than a spread of the fading.
-        bool satelliteDoppler = default(true);
+        // This paper-style option changes the multipath spread; it is not a
+        // residual carrier-offset or receiver tracking model. Both choices use
+        // integrated phase for NTN links. The default assumes compensation of
+        // the common satellite shift and retains UE-induced Jakes spread.
+        bool satelliteDoppler = default(false);
+
+        // Add service-link slant-range/c flight time to data, feedback and
+        // broadcast delivery. false is an explicit zero-delay control.
+        bool ntnPropagationDelay = default(true);
 
         //
         // Terrestrial links

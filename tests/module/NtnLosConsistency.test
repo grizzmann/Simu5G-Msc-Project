@@ -1,0 +1,105 @@
+%description:
+Downlink CQI and reception must evaluate one NTN LOS realization, including
+movement-triggered redraws and either evaluation order. This is inherited LOS
+ownership behavior exposed by NTN dynamic mode. Shadowing and fading are off.
+
+%file: NtnLos.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+
+simple Checker
+{
+    @class(Checker);
+}
+
+network NtnLosNetwork extends NrSessionTestNetwork
+{
+    submodules:
+        checker: Checker;
+}
+
+%file: NtnLos.cc
+#include <cmath>
+#include <algorithm>
+#include <iostream>
+#include <set>
+#include "simu5g/stack/phy/channelmodel/NtnChannelModel.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+using inet::Coord;
+
+namespace NtnLosConsistency {
+class Checker : public cSimpleModule
+{
+  public:
+    Checker() : cSimpleModule(1024 * 1024) {}
+    void activity() override
+    {
+        auto *net = getSystemModule();
+        auto *sat = check_and_cast<PhyBase *>(net->getModuleByPath("gnb.cellularNic.phy"));
+        auto *ue = check_and_cast<PhyBase *>(net->getModuleByPath("ue[0].cellularNic.nrPhy"));
+        auto *cq = check_and_cast<NtnChannelModel *>(sat->getChannelModel(GHz(2)));
+        auto *rx = check_and_cast<NtnChannelModel *>(ue->getChannelModel(GHz(2)));
+        RadioLink link;
+        link.dir = DL;
+        link.txIsBaseStation = true;
+        link.txId = link.cellId = sat->getMacNodeId();
+        link.rxId = link.stateNodeId = ue->getMacNodeId();
+        link.stateKey = LinkKey(link.txId, link.rxId);
+        link.txCoord = sat->getCoord();
+        std::set<bool> observed;
+        for (int i = 0; i < 200; ++i) {
+            link.rxCoord = link.stateCoord = Coord(1500000 + 100 * std::min(i, 99), 0, 0);
+            // First exercise UE movement, then platform elevation changes
+            // with a stationary UE. Both force redraws, with alternating order.
+            link.txCoord.x = i < 100 || i % 2 == 0 ? 0 : 500000;
+            auto measure = [&](NtnChannelModel *model, bool cqi) {
+                link.useUeSideMaps = cqi;
+                return model->getAttenuation(link);
+            };
+            double a, b;
+            if (i % 2 == 0) { a = measure(cq, true); b = measure(rx, false); }
+            else { b = measure(rx, false); a = measure(cq, true); }
+            if (!std::isfinite(a) || !std::isfinite(b) || std::fabs(a - b) > 1e-10)
+                throw cRuntimeError("NTN LOS mismatch after redraw %d: CQI %.15g reception %.15g", i, a, b);
+            // Repeated evaluation at the same geometry must retain the draw.
+            if (measure(cq, true) != a || measure(rx, false) != b)
+                throw cRuntimeError("NTN LOS changed without a redraw trigger");
+            const auto geometry = rx->getNtnPathLossModel()->computeGeometry(
+                    std::hypot(link.rxCoord.x - link.txCoord.x, link.rxCoord.y - link.txCoord.y), 600000);
+            observed.insert(std::fabs(a - rx->getNtnPathLossModel()->pathLoss(geometry, true)) < 1e-8);
+        }
+        if (observed.size() != 2)
+            throw cRuntimeError("Dynamic LOS did not exercise both LOS and NLOS");
+        std::cout << "NTN LOS consistency: movement/elevation redraws, both orders, both states PASS" << std::endl;
+    }
+};
+Define_Module(Checker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = NtnLosNetwork
+sim-time-limit = 0.01s
+seed-set = 4
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.gnb.mobility.initialX = 0m
+*.gnb.mobility.initialY = 0m
+*.gnb.mobility.initialZ = 600km
+*.ue[*].mobility.initialX = 1500km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+**.mobility.constraintAreaMaxX = 2000km
+**.mobility.constraintAreaMaxZ = 1000km
+**.shadowing = false
+**.fading = false
+**.ntnLos = "dynamic"
+**.ntnScenario = "Urban"
+include ../../lib/defaults.ini
+
+%contains: stdout
+NTN LOS consistency: movement/elevation redraws, both orders, both states PASS

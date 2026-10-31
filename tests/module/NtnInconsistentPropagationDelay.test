@@ -1,0 +1,36 @@
+%description:
+A UE whose NtnChannelModel adds flight time to a platform whose model does
+not must be rejected as an inconsistent link, not reported as a missing
+interference-history reservation. The UE's first uplink frame can precede
+the link's first attenuation evaluation, so the UE checks the link's
+parameters when it first computes an uplink flight time.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 0.5s
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.gnb.mobility.initialX = 0m
+*.gnb.mobility.initialY = 0m
+*.gnb.mobility.initialZ = 600km
+*.ue[*].mobility.initialX = 20km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+**.mobility.constraintAreaMaxX = 2000km
+**.mobility.constraintAreaMaxZ = 1000km
+*.gnb.cellularNic.channelModel[*].ntnPropagationDelay = false
+**.shadowing = false
+**.fading = false
+include ../../lib/defaults.ini
+
+%exitcode: 1
+
+%contains: stderr
+NtnChannelModel: inconsistent 'ntnPropagationDelay' for link
+
+%not-contains: stderr
+interferenceHistoryMaxDelay

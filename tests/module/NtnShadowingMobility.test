@@ -1,0 +1,136 @@
+%description:
+NTN shadowing correlation follows the UE path reported by mobility, including
+travel between channel queries. Starting after a stop must not apply the new
+speed to the stationary interval; stopping must not hide previous travel.
+The gNB and UE share the redraw anchor. An out-and-back path between queries
+must count both segments, even though its net displacement is zero.
+
+%file: NtnShadowingMobility.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+import simu5g.stack.phy.channelmodel.NtnChannelModel;
+import inet.mobility.static.StationaryMobility;
+simple ShadowMotion extends StationaryMobility { @class(ShadowMotion); }
+simple ShadowModel extends NtnChannelModel { @class(ShadowModel); }
+simple ShadowChecker { @class(ShadowChecker); }
+network NtnShadowingMobilityNetwork extends NrSessionTestNetwork
+{
+    submodules:
+        checker: ShadowChecker;
+}
+
+%file: NtnShadowingMobility.cc
+#include <cmath>
+#include <iostream>
+#include <inet/mobility/static/StationaryMobility.h>
+#include "simu5g/stack/phy/channelmodel/NtnChannelModel.h"
+#include "simu5g/stack/phy/PhyBase.h"
+using namespace omnetpp;
+using namespace simu5g;
+using inet::Coord;
+namespace NtnShadowingMobility {
+class ShadowMotion : public inet::StationaryMobility
+{
+    Coord velocity_;
+  public:
+    const Coord& getCurrentVelocity() override { return velocity_; }
+    void report(Coord position, Coord velocity)
+    {
+        Enter_Method_Silent();
+        lastPosition = position;
+        velocity_ = velocity;
+        emitMobilityStateChangedSignal();
+    }
+};
+Define_Module(ShadowMotion);
+class ShadowModel : public NtnChannelModel
+{
+  public:
+    using NtnChannelModel::linkFor;
+    std::pair<simtime_t, double> state(const LinkKey& key) const { return ntnShadowing_.at(key); }
+};
+Define_Module(ShadowModel);
+static void require(bool value, const char *message)
+{
+    if (!value) throw cRuntimeError("NTN shadowing mobility: %s", message);
+}
+class ShadowChecker : public cSimpleModule
+{
+  public:
+    ShadowChecker() : cSimpleModule(256*1024) {}
+    void activity() override
+    {
+        auto *net = getSystemModule();
+        auto *bs = check_and_cast<PhyBase *>(net->getModuleByPath("gnb.cellularNic.phy"));
+        auto *ue = check_and_cast<PhyBase *>(net->getModuleByPath("ue[0].cellularNic.nrPhy"));
+        auto *motion = check_and_cast<ShadowMotion *>(net->getModuleByPath("ue[0].mobility"));
+        auto *tx = check_and_cast<ShadowModel *>(bs->getChannelModel(GHz(2)));
+        auto *rx = check_and_cast<ShadowModel *>(ue->getChannelModel(GHz(2)));
+        UserControlInfo ci;
+        ci.setDirection(DL);
+        ci.setSourceId(bs->getMacNodeId());
+        ci.setDestId(ue->getMacNodeId());
+        ci.setFrameType(BEACONPKT);
+        ci.setCarrierFrequency(GHz(2));
+        ci.setCoord(bs->getCoord());
+        auto sample = [&]() { return rx->getAttenuation(rx->linkFor(&ci)); };
+        sample();
+        const LinkKey key(ue->getMacNodeId(), bs->getMacNodeId());
+        const auto initial = rx->state(key);
+        const Coord origin = ue->getCoord();
+        wait(0.05);
+        motion->report(origin, Coord(30,0,0));
+        sample();
+        require(rx->state(key) == initial, "starting at rest redrew shadowing before any movement");
+        // Move two metres, then stop before the next channel evaluation.
+        wait(0.002);
+        motion->report(origin + Coord(2,0,0), Coord::ZERO);
+        sample();
+        const auto stopped = rx->state(key);
+        require(stopped.first == simTime() && stopped.second != initial.second,
+                "stopping hid travel since the previous draw");
+        // Evaluate the same physical link from the other end (CQI).
+        ci.setFrameType(FEEDBACKPKT);
+        ci.setSourceId(ue->getMacNodeId());
+        ci.setDestId(bs->getMacNodeId());
+        ci.setCoord(ue->getCoord());
+        tx->getAttenuation(tx->linkFor(&ci));
+        require(rx->state(key) == stopped, "peer evaluation redrew shared shadowing");
+        wait(0.002);
+        motion->report(origin + Coord(4,0,0), Coord(30,0,0));
+        wait(0.002);
+        motion->report(origin + Coord(2,0,0), Coord::ZERO);
+        tx->getAttenuation(tx->linkFor(&ci));
+        require(rx->state(key).first == simTime() && rx->state(key).second != stopped.second,
+                "out-and-back travel between queries was lost");
+        const auto returned = rx->state(key);
+        wait(0.002);
+        tx->getAttenuation(tx->linkFor(&ci));
+        require(rx->state(key) == returned, "stationary link redrew shadowing");
+        std::cout << "NTN shadowing: start, stop, shared anchors and complete reported path PASS" << std::endl;
+    }
+};
+Define_Module(ShadowChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = NtnShadowingMobilityNetwork
+sim-time-limit = 0.06s
+*.gnb.cellularNic.channelModelType = "ShadowModel"
+*.ue[*].cellularNic.nrChannelModelType = "ShadowModel"
+*.ue[*].mobility.typename = "ShadowMotion"
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.ue[*].mobility.initialZ = 0m
+*.ue[*].cellularNic.nrDlFeedbackGenerator.usePeriodic = false
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.gnb.mobility.initialZ = 600km
+**.mobility.constraintAreaMaxZ = 1000km
+**.correlationDistance = 1m
+**.ntnLos = "los"
+**.shadowing = true
+**.fading = false
+include ../../lib/defaults.ini
+
+%contains: stdout
+NTN shadowing: start, stop, shared anchors and complete reported path PASS
