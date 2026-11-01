@@ -179,6 +179,40 @@ itself authorize fixing every issue described in the documentation.
   assertions so detach/reattach cannot masquerade as direct handover.
   Carrier groups alone do not implement complete RAN slice admission,
   scheduling isolation or latency guarantees.
+- Connected-mode handover uses the shared `HandoverMeasurements.h` policy
+  through `ConnectionControlUe`. The input is band-averaged beacon SINR in dB;
+  initial dynamic selection uses RSRP and must not seed that SINR cache. Keep
+  measurements, reception timestamps and entry/leave state per cell on each
+  UE leg's primary carrier. Never overwrite a neighbour's value with the
+  serving cell's value, or apply hysteresis again when ranking neighbours.
+- `handoverHysteresis` defaults to 1 dB (0..15 dB, half-dB steps), independent
+  of measurement sign. `handoverA3Offset` defaults to zero and is a separate
+  deliberate signed bias. `handoverTimeToTrigger` and
+  `handoverFilterCoefficient` default to zero; `handoverMeasurementMaxAge`
+  defaults to 2 s and must exceed beacon spacing plus delay variation. The
+  policy follows TS 38.331 v17.0.0 sections 5.5.3.2, 5.5.4.1, 5.5.4.4 and its
+  Hysteresis IE, with the LTE analogue in TS 36.331 v17.4.0 section 5.5.4.4.
+  Describe it as A3-inspired on Simu5G SINR, not full reference-signal/RRC
+  conformance. Arbitrary nonnegative TTT durations are a simulation extension.
+- Normal automatic handover requires a fresh serving sample and current
+  entry eligibility even for an already active event. Rank qualified cells
+  by their own filtered values, use deterministic cell-ID ties, and revalidate
+  before reporting after a pending/deferred decision. Entry and leave each
+  have per-neighbour persistence. Expiry must run without another beacon;
+  absence of a fresh serving sample blocks comparison, not a new RLF detector.
+  The 10-us decision/DC coordination delay is not TTT and cannot guarantee
+  collecting terrestrial and satellite beacons from one emission epoch.
+- Measured loss below `minRssi`, attachment while detached and forced DC
+  detachment have separate lifecycle rules. Preserve forced detachment across
+  ordinary beacon updates, and use `Enter_Method` in cross-module mutating
+  entry points: canceling a scheduled timer in the caller's module context
+  can transfer ownership and break a later schedule. Network commands retain
+  their authority; automatic strongest-cell selection is model policy.
+- `hysteresisFactor` is deprecated: -1 is unused and legacy 0 aliases a zero
+  dB margin. Other values fail initialization with migration guidance; do not
+  silently translate a nonzero signal divisor into a fixed margin. Examples
+  use `handoverHysteresis=0dB` where zero margin is intentional. Rebuild RRC
+  subclasses/probes against the new controller layout and virtual interface.
 - Carriers of one cell may have different widths (`numBands`). A feedback
   report has one CQI per band of its own carrier: `LteFeedbackComputationRealistic`
   takes the count from the SINR vector it is given, and `LteAmc` and
@@ -263,3 +297,31 @@ itself authorize fixing every issue described in the documentation.
   local values, and two multi-carrier rows changed only event ingredients
   (packet/statistics ingredients equal). This is not a new full-suite or CI
   baseline acceptance result; see tests/fingerprint/README.
+
+- After the handover policy correction (**2026-11-01**, debug), 21 unit tests
+  pass, including 48 measurement-policy checks, and 51 module tests pass with
+  the existing `TwoSessionsPerUe` expected failure. `HandoverNegativeSinr`
+  uses the actual channel at -5/-5.3 dB and fails against the preserved
+  pre-change library by handing to the weaker cell at 0.05001 s.
+  `HandoverDecisions` exercises eight controlled-measurement cases;
+  `HandoverForcedDetachment` exercises timer ownership and reattachment;
+  invalid-margin/legacy-factor tests exercise startup rejection, and
+  `HandoverLegacyZero` checks the supported zero-margin alias.
+- The strengthened `MultiCarrierBeacons` regression anchors CBR delivery to
+  actual completed serving phases (after 100 ms settling), and passes both
+  its zero-margin control and a 1-dB/80-ms/k=4 run. The latter completes
+  ground/satellite/ground for all three UEs, with delayed beacons and own-
+  carrier filtering. `CarrierGroups` completes 22 s: each UE has serving
+  sequence 1/2, at 5.05001 s for 2 GHz and 3.05001 s for 5 GHz, with
+  109900/109900/109900/109800 received application bytes. Cached asynchronous
+  measurements change these times from the earlier 5.052/3.052-s snapshot.
+- The final handover fingerprint sweep attempted all 226 rows: 225 completed,
+  203 equal the pre-change `0f020dc` control, and 22 differ. Of the completed
+  rows, 12 match stored values and 213 differ; expected CSVs are unchanged.
+  Original/NTN-terrestrial UMa/RMa pairs remain equal. `FileTransfer-D2D`
+  now exposes an existing H-ARQ busy-process failure at 5.143 s with the new
+  handover timing. The preserved pre-change library with its default divisor
+  completes that row, but with `hysteresisFactor=0` fails with the same error
+  at the same time. This is a remaining runtime limitation, not a passing
+  fingerprint or a D2D fix. Report its changed exposure explicitly. These
+  runs do not establish release-mode verification or calibrated mobility.

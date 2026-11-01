@@ -1,0 +1,134 @@
+%description:
+Real LTE beacons and complete RRC handovers using controlled beacon-SINR
+measurements. Eight UEs cover a weaker negative neighbour, strict equality,
+a valid TTT handover, serving recovery, interrupted TTT, stale candidate
+expiry, zero TTT and L3 filtering. The PHY supplies measurements only; the production
+controller selects/revalidates cells, runs timers and completes handovers.
+MultiCarrierBeacons separately covers real channel calculations and NTN delay.
+
+%file: HandoverDecisions.ned
+import simu5g.test.moduletest.lib.EpcSessionTestNetwork;
+import simu5g.nodes.eNodeB;
+import simu5g.stack.phy.PhyUe;
+import inet.node.ethernet.Eth10G;
+simple DecisionPhy extends PhyUe { @class(DecisionPhy); }
+simple DecisionChecker { @class(DecisionChecker); }
+network HandoverDecisionsNetwork extends EpcSessionTestNetwork
+{
+    parameters:
+        numUe = 8;
+    submodules:
+        second: eNodeB;
+        checker: DecisionChecker;
+    connections:
+        pgw.pppg++ <--> Eth10G <--> second.ppp;
+        eNB.x2++ <--> Eth10G <--> second.x2++;
+}
+
+%file: HandoverDecisions.cc
+#include <cmath>
+#include <iostream>
+#include <vector>
+#include <inet/common/ModuleAccess.h>
+#include "simu5g/stack/phy/PhyUe.h"
+#include "simu5g/stack/phy/packet/LteAirFrame.h"
+using namespace omnetpp;
+using namespace simu5g;
+namespace HandoverDecisions {
+class DecisionPhy : public PhyUe
+{
+  public:
+    std::vector<int> cells;
+    std::vector<simtime_t> times;
+    void changeServingNode(MacNodeId cell) override
+    {
+        PhyUe::changeServingNode(cell);
+        if (cells.empty() || cells.back() != num(cell)) {
+            cells.push_back(num(cell));
+            times.push_back(simTime());
+        }
+    }
+    double computeReceivedBeaconPacketRssi(LteAirFrame *, UserControlInfo *info) override
+    {
+        const int index = inet::getContainingNode(this)->getIndex();
+        const bool servingCell = num(info->getSourceId()) == 1;
+        const bool afterSecond = simTime() >= SimTime(0.049);
+        if (servingCell)
+            return index == 3 ? (afterSecond ? -7.5 : -10) : -5;
+        if (index == 0) return -5.3;
+        if (index == 2) return -4;
+        if (index == 3) return -8;
+        if (index == 4 && simTime() >= SimTime(0.049) && simTime() < SimTime(0.099)) return -4;
+        if (index == 5 && afterSecond) return NAN;
+        if (index == 7) return afterSecond ? 10 : -8;
+        return -3.9;
+    }
+};
+Define_Module(DecisionPhy);
+
+class DecisionChecker : public cSimpleModule
+{
+  protected:
+    void initialize() override { scheduleAt(SimTime(0.34), new cMessage("check")); }
+    void handleMessage(cMessage *msg) override
+    {
+        delete msg;
+        for (int i = 0; i < 8; ++i) {
+            auto *phy = check_and_cast<DecisionPhy *>(getParentModule()->getSubmodule("ue", i)->getSubmodule("cellularNic")->getSubmodule("phy"));
+            const bool shouldHandover = i == 1 || i == 4 || i == 6 || i == 7;
+            const std::vector<int> expected = shouldHandover ? std::vector<int>{1, 2} : std::vector<int>{1};
+            if (phy->cells != expected)
+                throw cRuntimeError("HandoverDecisions: UE %d selected the wrong cells", i);
+            if (shouldHandover) {
+                const simtime_t expectedTime = SimTime(i == 6 ? 0.05001 : (i == 4 || i == 7) ? 0.23001 : 0.13001);
+                if (phy->times[1] != expectedTime)
+                    throw cRuntimeError("HandoverDecisions: UE %d handover at %s, expected %s", i, phy->times[1].str().c_str(), expectedTime.str().c_str());
+            }
+            std::cout << "Handover decision UE " << i << " PASS" << std::endl;
+        }
+    }
+};
+Define_Module(DecisionChecker);
+} // namespace
+
+%inifile: omnetpp.ini
+[General]
+network = HandoverDecisionsNetwork
+sim-time-limit = 0.35s
+*.ue[*].servingNodeId = 1
+*.ue[*].cellularNic.phy.typename = "DecisionPhy"
+**.enableHandover = true
+**.enableBeacons = true
+**.dynamicCellAssociation = false
+**.minRssiDefault = false
+**.minRssi = -80dB
+**.handoverHysteresis = 1dB
+*.ue[5].cellularNic.rrc.connectionControl.handoverMeasurementMaxAge = 60ms
+*.ue[6].cellularNic.rrc.connectionControl.handoverTimeToTrigger = 0s
+**.handoverTimeToTrigger = 80ms
+*.ue[7].cellularNic.rrc.connectionControl.handoverFilterCoefficient = 4
+*.eNB.cellInfo.beaconInterval = 50ms
+*.second.cellInfo.beaconInterval = 50ms
+*.second.mobility.initialX = 500m
+*.second.mobility.initialY = 300m
+*.eNB.numX2Apps = 1
+*.second.numX2Apps = 1
+*.eNB.x2App[0].server.localPort = 5000
+*.second.x2App[0].server.localPort = 5001
+*.eNB.x2App[0].client.connectAddress = "second%x2ppp0"
+*.second.x2App[0].client.connectAddress = "eNB%x2ppp0"
+**.sctp.nagleEnabled = false
+**.sctp.enableHeartbeats = false
+**.fading = false
+**.shadowing = false
+include ../../lib/defaults.ini
+
+%contains: stdout
+Handover decision UE 0 PASS
+Handover decision UE 1 PASS
+Handover decision UE 2 PASS
+Handover decision UE 3 PASS
+Handover decision UE 4 PASS
+Handover decision UE 5 PASS
+Handover decision UE 6 PASS
+Handover decision UE 7 PASS

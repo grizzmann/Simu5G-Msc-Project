@@ -13,8 +13,8 @@ package simu5g.stack.rrc;
 
 //
 // UE-side component that manages handover decisions and procedures.
-// Receives RSSI measurements from the PHY layer based on broadcast frames,
-// and triggers handover when a better serving cell is detected.
+// Receives band-averaged SINR measurements from PHY beacons. Uses an
+// A3-inspired event policy; this is not a reference-signal measurement model.
 //
 simple ConnectionControlUe like IConnectionControl
 {
@@ -46,7 +46,19 @@ simple ConnectionControlUe like IConnectionControl
         // Configurable minimum threshold RSSI for attaching to an eNB (meaningful only if minRssiDefault==false)
         double minRssi @unit("dB") = default(-99.0dB);
 
-        double hysteresisFactor = default(10);
+        // Explicit dB hysteresis (0..15 dB, 0.5-dB steps); independent of signal sign.
+        double handoverHysteresis @unit("dB") = default(hysteresisFactor == 0 ? 0dB : 1dB);
+        // Intentional signed event bias, separate from hysteresis (-15..15 dB).
+        double handoverA3Offset @unit("dB") = default(0dB);
+        // Entry/leave persistence, separate from the modeled execution latency.
+        double handoverTimeToTrigger @unit(s) = default(0s);
+        // Samples expire on reception time; must exceed beacon spacing plus delay variation.
+        double handoverMeasurementMaxAge @unit(s) = default(2s);
+        // TS 38.331 L3 coefficient k (0 disables smoothing), adapted to actual sampling.
+        int handoverFilterCoefficient = default(0);
+        // Deprecated: only 0 (zero margin) or -1 (unused) is accepted. Nonzero
+        // factors have no unambiguous fixed-dB equivalent; configure hysteresis.
+        double hysteresisFactor = default(-1);
 
         string binderModule = default("binder");
         string macModule = default("^.^.mac");

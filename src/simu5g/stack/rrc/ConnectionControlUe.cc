@@ -33,6 +33,7 @@ simsignal_t ConnectionControlUe::servingCellSignal_ = registerSignal("servingCel
 ConnectionControlUe::~ConnectionControlUe()
 {
     cancelAndDelete(handoverStarter_);
+    cancelAndDelete(handoverEvaluation_);
     cancelAndDelete(handoverTrigger_);
 }
 
@@ -53,7 +54,18 @@ void ConnectionControlUe::initialize(int stage)
         enableHandover_ = par("enableHandover");
         handoverDetachmentTime_ = par("handoverDetachmentTime").doubleValue();
         handoverAttachmentTime_ = par("handoverAttachmentTime").doubleValue();
-        hysteresisFactor_ = par("hysteresisFactor").doubleValue();
+        const double oldFactor = par("hysteresisFactor").doubleValue();
+        if (oldFactor != -1 && oldFactor != 0)
+            throw cRuntimeError("hysteresisFactor is deprecated: configure handoverHysteresis in dB; only legacy 0 (zero margin) is supported");
+        HandoverMeasurements::Config measurements;
+        measurements.hysteresisDb = par("handoverHysteresis").doubleValue();
+        measurements.offsetDb = par("handoverA3Offset").doubleValue();
+        measurements.timeToTrigger = par("handoverTimeToTrigger");
+        measurements.maxAge = par("handoverMeasurementMaxAge");
+        measurements.filterCoefficient = par("handoverFilterCoefficient");
+        if (oldFactor == 0 && measurements.hysteresisDb != 0)
+            throw cRuntimeError("legacy hysteresisFactor=0 conflicts with nonzero handoverHysteresis");
+        handoverMeasurements_.configure(measurements);
 
         if (par("minRssiDefault").boolValue())
             minRssi_ = binder_->phyPisaData.minSnr();
@@ -63,12 +75,12 @@ void ConnectionControlUe::initialize(int stage)
         hasCollector = par("hasCollector");
 
         handoverStarter_ = new cMessage("handoverStarter");
+        handoverEvaluation_ = new cMessage("handoverEvaluation");
 
         WATCH(servingNodeId_);
         WATCH(candidateServingNodeId_);
         WATCH(servingNodeRssi_);
         WATCH(candidateServingNodeRssi_);
-        WATCH(hysteresisThreshold_);
 
     }
     else if (stage == INITSTAGE_SIMU5G_PHYSICAL_LAYER) {
@@ -97,6 +109,9 @@ void ConnectionControlUe::initialize(int stage)
         EV << "ConnectionControlUe::initialize - Attaching to serving node " << servingNodeId_ << endl;
 
         phy_->changeServingNode(servingNodeId_);
+        // Initial selection uses RSRP, whereas beacons supply SINR. Neither
+        // that different quantity nor the -999 sentinel seeds the SINR cache.
+        // Wait for an actual serving beacon before comparing neighbours.
         emit(servingCellSignal_, (long)servingNodeId_);
     }
     else if (stage == inet::INITSTAGE_LAST) {
@@ -140,12 +155,14 @@ void ConnectionControlUe::handleMessage(cMessage *msg)
 {
     ASSERT(msg->isSelfMessage());
 
-    if (msg->isName("handoverStarter"))
+    if (msg == handoverEvaluation_)
+        evaluateHandover();
+    else if (msg->isName("handoverStarter"))
         triggerHandover();
     else if (msg->isName("handoverTrigger")) {
+        handoverTrigger_ = nullptr;
         doHandover();
         delete msg;
-        handoverTrigger_ = nullptr;
     }
     else
         throw cRuntimeError("ConnectionControlUe::handleMessage: unknown self-message '%s'", msg->getName());
@@ -169,93 +186,72 @@ void ConnectionControlUe::beaconReceived(LteAirFrame *frame, UserControlInfo *lt
         return;
     }
 
-    // Dual-stack UE: check if the beacon comes from a DC Secondary node
-    if (hasOtherLeg()) {
-        MacNodeId sourceId = lteInfo->getSourceId();
-        MacNodeId masterNodeId = binder_->getMasterNodeOrSelf(sourceId);
-        if (masterNodeId != sourceId) {
-            // The node has a DC Master node, check if the other PHY of this UE is attached to that Master.
-            // If not, the UE cannot attach to this Secondary node and the packet must be deleted.
-            if (otherConnectionControl_->getServingNodeId() != masterNodeId) {
-                EV << "Received beacon packet from " << sourceId << ", which is a secondary node to a master [" << masterNodeId << "] different from the one this UE is attached to. Delete packet." << endl;
-                delete lteInfo;
-                delete frame;
-                return;
-            }
-        }
-    }
-
-    lteInfo->setDestId(nodeId_);
-    frame->setControlInfo(lteInfo);
-
-    double rssi = phy_->computeReceivedBeaconPacketRssi(frame, lteInfo);
-    EV << "UE " << nodeId_ << " broadcast frame from " << lteInfo->getSourceId() << " with RSSI: " << rssi << " at " << simTime() << endl;
-
-    if (lteInfo->getSourceId() != servingNodeId_ && rssi < minRssi_) {
-        EV << "Signal from candidate too weak - minRssi[" << minRssi_ << "]" << endl;
+    if (!canMeasureCell(lteInfo->getSourceId())) {
+        delete lteInfo;
         delete frame;
         return;
     }
 
-    if (rssi > candidateServingNodeRssi_ + hysteresisThreshold_) {
-        if (lteInfo->getSourceId() == servingNodeId_) {
-            // receiving even stronger broadcast from current serving node
-            servingNodeRssi_ = rssi;
-            candidateServingNodeId_ = servingNodeId_;
-            candidateServingNodeRssi_ = rssi;
-            updateHysteresisThreshold(servingNodeRssi_);
-            cancelEvent(handoverStarter_);
-        }
-        else {
-            // broadcast from another serving node with higher RSSI
-            candidateServingNodeId_ = lteInfo->getSourceId();
-            candidateServingNodeRssi_ = rssi;
-            updateHysteresisThreshold(rssi);
-            triggeredHandover_ = std::make_pair(servingNodeId_, candidateServingNodeId_);
+    lteInfo->setDestId(nodeId_);
+    frame->setControlInfo(lteInfo);
+    const double sinr = phy_->computeReceivedBeaconPacketRssi(frame, lteInfo);
+    EV << "UE " << nodeId_ << " beacon from " << lteInfo->getSourceId()
+       << " with mean SINR " << sinr << " dB at " << simTime() << endl;
+    handoverMeasurements_.observe(lteInfo->getSourceId(), sinr, simTime());
+    delete frame;
+    evaluateHandover();
+}
 
-            // schedule self message to evaluate handover parameters after
-            // all broadcast messages have arrived
-            if (!handoverStarter_->isScheduled()) {
-                // all broadcast messages are scheduled at the very same time, a small delta
-                // guarantees the ones belonging to the same turn have been received
-                scheduleAt(simTime() + handoverDelta_, handoverStarter_);
-            }
-        }
+bool ConnectionControlUe::canMeasureCell(MacNodeId cell) const
+{
+    if (cell == NODEID_NONE || !binder_->nodeExists(cell))
+        return false;
+    if (hasOtherLeg()) {
+        MacNodeId master = binder_->getMasterNodeOrSelf(cell);
+        if (master != cell && otherConnectionControl_->getServingNodeId() != master)
+            return false;
+    }
+    return true;
+}
+
+void ConnectionControlUe::evaluateHandover(bool scheduleStart)
+{
+    cancelEvent(handoverEvaluation_);
+    if (!enableHandover_ || forcedDetachment_ || handoverTrigger_ != nullptr)
+        return;
+
+    // Recheck DC eligibility and node lifetime, including previously cached cells.
+    for (auto it = handoverMeasurements_.all().begin(); it != handoverMeasurements_.all().end(); ) {
+        const MacNodeId cell = (it++)->first;
+        if (!canMeasureCell(cell))
+            handoverMeasurements_.forget(cell);
+    }
+    const auto decision = handoverMeasurements_.evaluate(servingNodeId_, minRssi_, simTime());
+    servingNodeRssi_ = decision.servingValue;
+    candidateServingNodeId_ = decision.target;
+    candidateServingNodeRssi_ = decision.targetValue;
+    if (candidateServingNodeId_ == servingNodeId_) {
+        cancelEvent(handoverStarter_);
+        triggeredHandover_.reset();
     }
     else {
-        if (lteInfo->getSourceId() == servingNodeId_) {
-            if (rssi >= minRssi_) {
-                servingNodeRssi_ = rssi;
-                candidateServingNodeRssi_ = rssi;
-                updateHysteresisThreshold(rssi);
-            }
-            else { // lost connection with current serving node
-                if (candidateServingNodeId_ == servingNodeId_) { // trigger detachment
-                    candidateServingNodeId_ = NODEID_NONE;
-                    servingNodeRssi_ = -999.0;
-                    candidateServingNodeRssi_ = -999.0; // set candidate RSSI very bad as we currently do not have any.
-                                                   // this ensures that each candidate with is at least as 'bad'
-                                                   // as the minRssi_ has a chance.
-
-                    updateHysteresisThreshold(0);
-                    triggeredHandover_ = std::make_pair(servingNodeId_, candidateServingNodeId_);
-
-                    if (!handoverStarter_->isScheduled()) {
-                        // all broadcast messages are scheduled at the very same time, a small delta
-                        // guarantees the ones belonging to the same turn have been received
-                        scheduleAt(simTime() + handoverDelta_, handoverStarter_);
-                    }
-                }
-                // else do nothing, a stronger RSSI from another nodeB has been found already
-            }
-        }
+        triggeredHandover_ = std::make_pair(servingNodeId_, candidateServingNodeId_);
+        if (scheduleStart && !handoverStarter_->isScheduled())
+            scheduleAt(simTime() + handoverDelta_, handoverStarter_);
     }
-
-    delete frame;
+    if (auto next = handoverMeasurements_.nextEvaluation(simTime()))
+        scheduleAt(*next, handoverEvaluation_);
 }
 
 void ConnectionControlUe::triggerHandover()
 {
+    // Decisions may have waited for other beacons, TTT or the other DC leg.
+    // Revalidate before reporting; never send a cached cell/measurement pair.
+    if (!forcedDetachment_) {
+        evaluateHandover(false);
+        if (candidateServingNodeId_ == servingNodeId_)
+            return;
+    }
     // NR legs exist only on dual-stack UEs
     if (!hasOtherLeg())
         ASSERT(!isNr_);
@@ -315,6 +311,8 @@ void ConnectionControlUe::triggerHandover()
     if (servingNodeId_ != NODEID_NONE && candidateServingNodeId_ != NODEID_NONE) {
         MeasurementReport report{servingNodeId_, servingNodeRssi_, candidateServingNodeId_, candidateServingNodeRssi_};
         baseStationControl(servingNodeId_)->measurementReport(nodeId_, report);
+        if (handoverTrigger_ == nullptr) // network policy declined the report
+            triggeredHandover_.reset();
         return;
     }
     startHandover();
@@ -325,6 +323,10 @@ void ConnectionControlUe::handoverCommand(MacNodeId targetNodeId)
     Enter_Method("handoverCommand");
     ASSERT(targetNodeId != NODEID_NONE && servingNodeId_ != NODEID_NONE);
     candidateServingNodeId_ = targetNodeId;
+    const auto *measurement = handoverMeasurements_.find(targetNodeId, simTime());
+    candidateServingNodeRssi_ = measurement ? measurement->value : -999;
+    // Honour the network's command, including custom policies selecting a cell
+    // different from the automatic strongest eligible neighbour.
     startHandover();
 }
 
@@ -342,6 +344,8 @@ void ConnectionControlUe::radioLinkFailure(MacNodeId localId, MacNodeId peerId)
 
 void ConnectionControlUe::startHandover()
 {
+    cancelEvent(handoverEvaluation_);
+    cancelEvent(handoverStarter_);
     // On a dual-stack UE either leg can legitimately be detached; a single-stack UE is always attached
     if (hasOtherLeg())
         ASSERT(servingNodeId_ == NODEID_NONE || servingNodeId_ != candidateServingNodeId_);  // "we can be unattached, but never hand over to ourselves"
@@ -356,7 +360,7 @@ void ConnectionControlUe::startHandover()
     EV << "############" << endl;
 
     // Status messages
-    if (candidateServingNodeRssi_ == 0)
+    if (candidateServingNodeId_ == NODEID_NONE)
         EV << NOW << " ConnectionControlUe::triggerHandover - UE " << nodeId_ << " lost its connection to eNB " << servingNodeId_ << ". Now detaching... " << endl;
     else if (servingNodeId_ == NODEID_NONE)
         EV << NOW << " ConnectionControlUe::triggerHandover - UE " << nodeId_ << " is starting attachment procedure to eNB " << candidateServingNodeId_ << "... " << endl;
@@ -423,7 +427,8 @@ void ConnectionControlUe::doHandover()
 
     mac_->doHandover(candidateServingNodeId_);  // do MAC operations for handover
     servingNodeRssi_ = candidateServingNodeRssi_;
-    updateHysteresisThreshold(servingNodeRssi_);
+    handoverMeasurements_.resetEvents();
+    forcedDetachment_ = false;
 
     // Update DL feedback generator
     fbGen_->handleHandover(servingNodeId_);
@@ -451,15 +456,21 @@ void ConnectionControlUe::doHandover()
         baseStationControl(servingNodeId_)->connectionSetupRequest(inet::getContainingNode(this), nodeId_, this, getCapabilities(), sessionType_);
     else
         baseStationControl(oldServingNodeId)->connectionLost(nodeId_);
+    evaluateHandover();
 }
 
 void ConnectionControlUe::forceHandover()
 {
+    Enter_Method("forceHandover");
+    if (servingNodeId_ == NODEID_NONE || handoverTrigger_ != nullptr)
+        return;
+    forcedDetachment_ = true;
     candidateServingNodeId_ = NODEID_NONE;
-    candidateServingNodeRssi_ = 0.0;
-    updateHysteresisThreshold(servingNodeRssi_);
-
-    cancelEvent(handoverStarter_);  // if any
+    candidateServingNodeRssi_ = -999;
+    triggeredHandover_ = std::make_pair(servingNodeId_, NODEID_NONE);
+    handoverMeasurements_.resetEvents();
+    cancelEvent(handoverEvaluation_);
+    cancelEvent(handoverStarter_);
     scheduleAt(NOW, handoverStarter_);
 }
 
@@ -491,11 +502,6 @@ void ConnectionControlUe::deleteOwnBuffers(MacNodeId servingNodeId, bool localNo
         if (secondaryNodeId != NODEID_NONE)
             otherConnectionControl_->deleteOwnBuffers(secondaryNodeId, localNodeIsBeingDeleted);
     }
-}
-
-void ConnectionControlUe::updateHysteresisThreshold(double rssi)
-{
-    hysteresisThreshold_ = (hysteresisFactor_ == 0) ? 0 : rssi / hysteresisFactor_;
 }
 
 ConnectionControlEnb *ConnectionControlUe::baseStationControl(MacNodeId bsId)

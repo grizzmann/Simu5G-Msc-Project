@@ -96,16 +96,16 @@ All four UEs start attached to the ground cell and move away at 30 m/s, from
 link initially wins and then weakens below the satellite within overlapping
 coverage. The ground transmit power is 15 dBm; constant satellite gains are
 38 dBi at 5 GHz and 30 dBi at 2 GHz. These illustrative budgets place the
-crossovers within the short path, with zero handover hysteresis and no
-terrestrial distance cutoff. They are not calibrated antenna/coverage models.
+crossovers within the short path, with explicit `handoverHysteresis=0dB`,
+default zero TTT/unfiltered beacon SINR, and no terrestrial distance cutoff. They are not calibrated antenna/coverage models.
 The satellite is stationary to isolate this carrier-group demonstration.
 Each UE receives its own 100-B downlink CBR stream every 20 ms.
 Service-link flight time, 32 matching H-ARQ processes and NR slot alignment
 remain enabled.
 
 In the verified debug run (`-r 0`), the 2-GHz UEs moved directly from ground
-cell 1 to satellite cell 2 at about 5.052 s; the 5-GHz UEs did so at about
-3.052 s. Every UE received application data before and after its handover,
+cell 1 to satellite cell 2 at about 5.050 s; the 5-GHz UEs did so at about
+3.050 s. Every UE received application data before and after its handover,
 without an intermediate detached serving-cell state.
 
 Inspect each UE's NR `servingCell` vector and CBR receive statistics when

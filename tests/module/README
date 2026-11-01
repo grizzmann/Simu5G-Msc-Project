@@ -146,3 +146,24 @@ no intermediate detached state. CBR delivery is required in each stable
 serving epoch; this does not assert lossless transition behavior. The fixture
 uses illustrative overlapping link budgets and accelerated UE motion to keep
 the run short. The former primary-only beacon implementation fails this test.
+
+HandoverDecisions.test covers the fixed-dB handover policy with actual LTE
+beacons and completed RRC handovers. Controlled SINR measurements isolate
+negative weaker neighbours, exact threshold equality, 80-ms TTT, serving
+recovery, interrupted TTT, stale-candidate expiry, zero TTT and enabled L3
+filtering. Expected completion times follow the beacon schedule, TTT and
+configured 50-ms execution delay; no command is injected. HandoverInvalidMargin
+and HandoverLegacyFactor check startup rejection and migration messages;
+HandoverLegacyZero checks the supported zero-margin alias.
+MultiCarrierBeacons retains real NTN/terrestrial channel calculations,
+frequency filtering, unequal flight times and application delivery.
+
+HandoverNegativeSinr uses actual NR channel measurements at -5/-5.3 dB and
+requires the UE to retain the stronger serving cell. The preserved pre-change
+library fails it by completing handover to the weaker cell at 0.05001 s.
+HandoverForcedDetachment calls the NR controller from a different module
+while the expiry timer is scheduled, and requires forced detachment followed
+by fresh reattachment. This guards timer ownership as well as forced intent.
+The carrier-beacon checker counts delivery after the actual attachment time
+plus 100 ms, so nonzero hysteresis/TTT/filtering cannot shift its observation
+window into the wrong serving phase. Its 1-dB/80-ms/k=4 control also passes.

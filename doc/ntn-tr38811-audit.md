@@ -40,6 +40,66 @@ two multi-carrier runs changed only event ingredients, with packet and
 statistics ingredients unchanged. The full 226-row suite was not rerun and
 stored CI baselines were not replaced.
 
+## Shared handover correction (2026-11-01)
+
+The inherited signal-divisor hysteresis and mixed serving/candidate records
+are replaced by the policy documented in the [channel guide](ntn-channel-model.md#beacon-measurements-and-handover-policy).
+Hysteresis is a validated nonnegative dB input (default 1 dB), with a separate
+signed A3 offset, per-cell measurements and timestamps, optional per-cell
+TTT/L3 filtering and finite sample age. Pending automatic reports are
+revalidated. Initial RSRP is not mixed with beacon SINR. This is an
+A3-inspired model policy, not a complete TS 38.331 reference-signal or NTN
+mobility implementation. The existing minimum-coverage and forced-detachment
+lifecycle remain distinct from normal better-neighbour selection.
+
+Debug verification: **21 unit tests pass**, including 48 policy checks;
+**51 module tests pass**, plus the existing `TwoSessionsPerUe` expected failure.
+`HandoverNegativeSinr` uses actual channel calculations at -5/-5.3 dB. It
+retains the stronger cell now, and the same fixture against the preserved
+pre-change library fails at 0.05001 s by handing to the weaker cell. Loader
+traces verify the compared libraries. Eight controlled-measurement UE cases
+check completed handovers and exact TTT/filter/latency timelines; separate
+regressions cover cross-module forced-detachment timer ownership, sample
+expiry, invalid margin and legacy-factor rejection.
+
+The carrier-beacon regression now counts CBR delivery after actual completed
+attachments, rather than fixed windows that may belong to a different cell
+when timers change. It passes both zero margin/unfiltered/zero TTT and a
+1-dB, 80-ms TTT, k=4 profile, with actual NTN delay and ground/satellite/ground
+sequences for all three UEs. The enabled profile's sequences complete at
+0.93001/2.03001 s (2 GHz) and 0.85001/2.11001 s (5 GHz), and all three actual
+serving epochs deliver application packets. These accelerated trajectories
+are regressions, not calibrated LEO mobility settings. The 22-s four-UE
+`CarrierGroups` example also completes without detachment, handing to the
+satellite at 5.05001 s (2 GHz) and 3.05001 s (5 GHz). Latest fresh asynchronous
+samples permit decisions before the next satellite beacon arrives; earlier
+5.052/3.052-s measurements describe the preceding snapshot.
+
+The final 226-row sweep has **225 runtime completions and one runtime error**.
+Of the completed rows, 203 reproduce pre-change commit `0f020dc` and 22
+change; 12 match stored CSV values and 213 differ. Original and NTN-terrestrial
+UMa/RMa pairs remain equal. No expected fingerprints were changed.
+
+The remaining runtime error is `FileTransfer-D2D`, whose earlier handover
+exposes `H-ARQ TX buffer: new process selected for tx is not completely empty`
+at 5.143 s. The preserved pre-change library completes it at its old default,
+but reproduces the same error at 5.143 s with `hysteresisFactor=0`.
+Thus the busy-process failure predates this correction, while its exposure
+under the new default is a material behavior change. It remains unresolved;
+this verification does not establish that every configuration runs correctly.
+No D2D MAC or unrelated audit findings were changed in this handover commit.
+
+Evidence and raw controls: `/private/tmp/simu5g-handover-a3-w4cf9bzd/`:
+`unit.log`, `module.log`, `beacon-test.log`, `ntn-filtered-ttt.log`,
+`negative-sinr-baseline-control.log`, `real-negative-results.json`,
+`fingerprint-comparison.json`, `baseline-zero.log` and
+`carrier-groups-cells.json`. Eight initial baseline launches lacked copied
+showcase/tutorial inputs; the matching HEAD files were copied and those
+launches rerun successfully. The final current sweep used complete inputs.
+The initial timer-ownership failure was corrected and covered by
+`HandoverForcedDetachment` before this final sweep. No release-mode run or
+physical/statistical handover calibration is claimed.
+
 ## 1. Status of the six comments
 
 | Comment | Implemented correction | Acceptance evidence |
