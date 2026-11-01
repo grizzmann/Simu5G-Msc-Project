@@ -22,8 +22,6 @@ class LteFeedbackComputationRealistic : public LteFeedbackComputation
 {
     // Target BLER
     double targetBler_;
-    // Number of logical bands
-    unsigned int numBands_;
     // Pointer to Pisa data
     PhyPisaData *phyPisaData_ = nullptr;
 
@@ -32,7 +30,8 @@ class LteFeedbackComputationRealistic : public LteFeedbackComputation
   protected:
     // Rank computation
     virtual unsigned int computeRank(MacNodeId id);
-    // Generate base feedback for all types of feedback (all bands, preferred, wideband)
+    // Generate base feedback for all types of feedback (all bands, preferred, wideband).
+    // numBands is the number of bands of the carrier the SINR was computed on.
     void generateBaseFeedback(int numBands, int numPreferredBands, LteFeedback& fb, FeedbackType fbType, int cw,
             RbAllocationType rbAllocationType, TxMode txmode, std::vector<double> snr);
     // Get CQI from BLER Curves
@@ -40,7 +39,10 @@ class LteFeedbackComputationRealistic : public LteFeedbackComputation
     virtual double meanSnr(std::vector<double> snr);
 
   public:
-    LteFeedbackComputationRealistic(Binder *binder, double targetBler, unsigned int numBands);
+    // The number of bands of a feedback is that of the SINR vector it is computed
+    // from, i.e. of the carrier the SINR belongs to: carriers need not have the
+    // same width.
+    LteFeedbackComputationRealistic(Binder *binder, double targetBler);
 
     LteFeedbackDoubleVector computeFeedback(FeedbackType fbType, RbAllocationType rbAllocationType,
             TxMode currentTxMode,

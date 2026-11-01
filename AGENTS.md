@@ -179,6 +179,20 @@ itself authorize fixing every issue described in the documentation.
   assertions so detach/reattach cannot masquerade as direct handover.
   Carrier groups alone do not implement complete RAN slice admission,
   scheduling isolation or latency guarantees.
+- Carriers of one cell may have different widths (`numBands`). A feedback
+  report has one CQI per band of its own carrier: `LteFeedbackComputationRealistic`
+  takes the count from the SINR vector it is given, and `LteAmc` and
+  `D2dAmcHelper` size each carrier's feedback histories with
+  `getCarrierNumBands(f)`. `CellInfo`'s primary carrier is the lowest
+  frequency, not necessarily the one the PHY lists first, and
+  `LteAmc::getSystemNumBands()` is the primary width only: do not use it to
+  size per-carrier structures. A per-band report whose length differs from its
+  carrier's is an error, not truncated. `UnequalCarrierWidthCqi.test` covers a
+  6/12 and a 12/6-band cell; it checks the CQI/AMC bookkeeping, not other
+  possible width assumptions of the schedulers.
+- The unequal-width correction changes the constructor and layout of
+  `LteFeedbackComputationRealistic`. Rebuild external probes/plugins against
+  the current headers and library before using them as verification evidence.
 - **Background UEs are excluded from the current study by the user's explicit
   instruction.** Record known background-only gaps separately; do not expand
   the implementation to fix them without a new user request. Background-cell
@@ -227,6 +241,18 @@ itself authorize fixing every issue described in the documentation.
 - The audit's October 29 SHA-256 table is historical. A completed commit's
   Git tree identifies its source snapshot; do not relabel old hashes as
   current or claim CI baselines/calibration were completed by committing.
+- After the unequal-carrier-width CQI correction (2026-11-01, debug): 20 unit
+  and 45 module tests pass (plus the one expected `TwoSessionsPerUe` failure);
+  all 226 fingerprint rows completed and are identical to a control with the
+  nine changed source files restored from pre-fix commit `dc25d5b`. This is not
+  stored-CSV acceptance. The 12/6-band UL run on `test_multiCarrier` aborts on
+  the unfixed code and completes on the fixed code.
+- An independent 2026-11-01 debug recheck passed `UnequalCarrierWidthCqi`
+  (72 CQIs and allowed-band mappings). A freshly rebuilt PHY observer verified
+  actual UL/DL report widths during six 3-s application runs: 6/12 and 12/6
+  bands in both directions, plus 6/6 and 12/12 DL controls. All completed with
+  application delivery and correct widths. This recheck did not repeat the
+  full suites or exercise unequal-width D2D and every scheduler variant.
 - After the per-carrier beacon feature, the **2026-11-01** debug verification
   passed **44 module tests** with the same one expected failure. The new
   regression includes actual ground/satellite/ground handovers without an

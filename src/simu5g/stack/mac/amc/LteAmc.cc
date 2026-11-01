@@ -288,6 +288,8 @@ History_ *LteAmc::getHistory(Direction dir, GHz carrierFrequency)
         ConnectedUesMap *connectedUe = (dir == DL) ? &dlConnectedUe_ : &ulConnectedUe_;
         const unsigned char num_tx_mode = (dir == DL) ? DL_NUM_TXMODE : UL_NUM_TXMODE;
         int fbhbCapacity = (dir == DL) ? fbhbCapacityDl_ : fbhbCapacityUl_;
+        // a CQI per band of this carrier, whatever the width of the other carriers
+        const unsigned int carrierNumBands = getCarrierNumBands(carrierFrequency);
 
         ConnectedUesMap::const_iterator it, et;
         RemoteSet::const_iterator ait, aet;
@@ -299,7 +301,7 @@ History_ *LteAmc::getHistory(Direction dir, GHz carrierFrequency)
                 // initialize historical feedback base for this UE (index) for all tx modes and for all RUs
                 history[remote].push_back(
                         std::vector<LteSummaryBuffer>(num_tx_mode,
-                                LteSummaryBuffer(fbhbCapacity, MAXCW, numBands_, lb_, ub_)));
+                                LteSummaryBuffer(fbhbCapacity, MAXCW, carrierNumBands, lb_, ub_)));
             }
         }
         (*historyMap)[carrierFrequency] = history;
@@ -989,9 +991,11 @@ void LteAmc::attachUser(MacNodeId nodeId, Direction dir)
         numTxModes = UL_NUM_TXMODE;
     }
 
-    // Prepare iterators and empty feedback data
-    LteSummaryBuffer b = LteSummaryBuffer(fbhbCapacity, MAXCW, numBands_, lb_, ub_);
-    std::vector<LteSummaryBuffer> v = std::vector<LteSummaryBuffer>(numTxModes, b);
+    // Empty feedback data of a carrier, with a CQI per band of that carrier
+    auto emptyFeedback = [&](GHz carrierFrequency) {
+        LteSummaryBuffer b = LteSummaryBuffer(fbhbCapacity, MAXCW, getCarrierNumBands(carrierFrequency), lb_, ub_);
+        return std::vector<LteSummaryBuffer>(numTxModes, b);
+    };
 
     // check if the UE is known (it has been here before)
     if ((*connectedUe).find(nodeId) != (*connectedUe).end()) {
@@ -1007,6 +1011,7 @@ void LteAmc::attachUser(MacNodeId nodeId, Direction dir)
 
         // initialize empty feedback structures
         for (auto&  hist : *history) {
+            const std::vector<LteSummaryBuffer> v = emptyFeedback(hist.first);
             for (auto remote : remoteSet_) {
                 (hist.second)[remote].at(nodeIndex) = v;
             }
@@ -1028,6 +1033,7 @@ void LteAmc::attachUser(MacNodeId nodeId, Direction dir)
 
         // initialize empty feedback structures
         for (auto& [key, hist] : *history) {
+            const std::vector<LteSummaryBuffer> v = emptyFeedback(key);
             for (auto remote : remoteSet_) {
                 hist[remote].push_back(v); // XXX DEBUG THIS!!
             }

@@ -67,7 +67,7 @@ void D2dAmcHelper::pushFeedbackD2D(MacNodeId id, LteFeedback fb, MacNodeId peerI
         it = d2dConnectedUe_.begin();
         et = d2dConnectedUe_.end();
         for ( ; it != et; it++) { // For all UEs (D2D)
-            newHist[antenna].push_back(std::vector<LteSummaryBuffer>(UL_NUM_TXMODE, LteSummaryBuffer(fbhbCapacityD2D_, MAXCW, amc_->getSystemNumBands(), lb_, ub_)));
+            newHist[antenna].push_back(std::vector<LteSummaryBuffer>(UL_NUM_TXMODE, LteSummaryBuffer(fbhbCapacityD2D_, MAXCW, amc_->getCarrierNumBands(carrierFrequency), lb_, ub_)));
         }
         (*history)[peerId] = newHist;
     }
@@ -117,7 +117,7 @@ const LteSummaryFeedback& D2dAmcHelper::getFeedbackD2D(MacNodeId id, Remote ante
 
         // default feedback: when there is no feedback from peers yet (NOSIGNALCQI)
         if (peerId == NODEID_NONE)
-            return noFeedbackD2D(carrierHistory, txMode);
+            return noFeedbackD2D(carrierHistory, txMode, carrierFrequency);
     }
 
     auto peerIt = carrierHistory.find(peerId);
@@ -129,7 +129,7 @@ const LteSummaryFeedback& D2dAmcHelper::getFeedbackD2D(MacNodeId id, Remote ante
     return peerIt->second.at(antenna).at(indexIt->second).at(txMode).get();
 }
 
-const LteSummaryFeedback& D2dAmcHelper::noFeedbackD2D(std::map<MacNodeId, History_>& carrierHistory, TxMode txMode)
+const LteSummaryFeedback& D2dAmcHelper::noFeedbackD2D(std::map<MacNodeId, History_>& carrierHistory, TxMode txMode, GHz carrierFrequency)
 {
     // The fake UE 0 entry holds one never-filled summary buffer, whose get() reports
     // NOSIGNALCQI. attachUserD2D() also creates it (with the rest of the peer histories);
@@ -137,7 +137,7 @@ const LteSummaryFeedback& D2dAmcHelper::noFeedbackD2D(std::map<MacNodeId, Histor
     // feedback yet.
     std::vector<std::vector<LteSummaryBuffer>>& noneHistory = carrierHistory[NODEID_NONE][MACRO];
     if (noneHistory.empty())
-        noneHistory.push_back(std::vector<LteSummaryBuffer>(UL_NUM_TXMODE, LteSummaryBuffer(fbhbCapacityD2D_, MAXCW, amc_->getSystemNumBands(), lb_, ub_)));
+        noneHistory.push_back(std::vector<LteSummaryBuffer>(UL_NUM_TXMODE, LteSummaryBuffer(fbhbCapacityD2D_, MAXCW, amc_->getCarrierNumBands(carrierFrequency), lb_, ub_)));
     return noneHistory.at(0).at(txMode).get();
 }
 
@@ -270,9 +270,11 @@ void D2dAmcHelper::attachUserD2D(MacNodeId nodeId)
     unsigned int fbhbCapacity = fbhbCapacityD2D_;
     unsigned int numTxModes = UL_NUM_TXMODE;
 
-    // Prepare iterators and empty feedback data
-    LteSummaryBuffer b = LteSummaryBuffer(fbhbCapacity, MAXCW, amc_->getSystemNumBands(), lb_, ub_);
-    std::vector<LteSummaryBuffer> v = std::vector<LteSummaryBuffer>(numTxModes, b);
+    // Empty feedback data of a carrier, with a CQI per band of that carrier
+    auto emptyFeedback = [&](GHz carrierFrequency) {
+        LteSummaryBuffer b = LteSummaryBuffer(fbhbCapacity, MAXCW, amc_->getCarrierNumBands(carrierFrequency), lb_, ub_);
+        return std::vector<LteSummaryBuffer>(numTxModes, b);
+    };
 
     // check if the UE is known (it has been here before)
     if (d2dConnectedUe_.find(nodeId) != d2dConnectedUe_.end()) {
@@ -288,6 +290,7 @@ void D2dAmcHelper::attachUserD2D(MacNodeId nodeId)
 
         // initialize empty feedback structures
         for (auto& hit : d2dFeedbackHistory_) {
+            const std::vector<LteSummaryBuffer> v = emptyFeedback(hit.first);
             for (auto& ht : hit.second) {
                 if (ht.first == NODEID_NONE)                                          // skip fake UE 0
                     continue;
@@ -316,6 +319,7 @@ void D2dAmcHelper::attachUserD2D(MacNodeId nodeId)
         // initialize an empty feedback for a fake user (id 0), in order to manage
         // the case of transmission before a feedback has been reported
         for (auto& [key, hist] : d2dFeedbackHistory_) {
+            const std::vector<LteSummaryBuffer> v = emptyFeedback(key);
             hist[NODEID_NONE] = History_();
             for (auto& [key2, peerHistory] : hist) {
                 for (auto remote : *amc_->getAntennaSet()) {

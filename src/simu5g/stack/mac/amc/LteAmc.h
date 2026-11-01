@@ -205,7 +205,13 @@ class LteAmc : public cSimpleModule
 
     virtual std::vector<Cqi> readMultiBandCqi(MacNodeId id, const Direction dir, GHz carrierFrequency);
 
+    // Number of bands of the cell's primary carrier. Carriers can have different
+    // widths: a feedback history has the width of its own carrier (see
+    // getCarrierNumBands()).
     int getSystemNumBands() { return numBands_; }
+
+    // Number of bands of a carrier of the cell; an error for a carrier it does not use
+    unsigned int getCarrierNumBands(GHz carrierFrequency) { return cellInfo_->getCarrierNumBands(carrierFrequency); }
 
     void setPilotMode(PilotComputationModes mode);
 };

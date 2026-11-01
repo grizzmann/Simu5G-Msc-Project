@@ -465,6 +465,66 @@ debug build in both modes. LeoPass's default value
 both builds. The stored CSV is unchanged: the changed rows, LeoPass included,
 must be recorded in the CI environment (`tests/fingerprint/README`).
 
+### Carrier widths and CQI feedback (2026-11-01)
+
+A review of the multi-carrier code found that carriers of different widths
+gave wrong CQI feedback. The faulty code also exists on local `main` at
+`d9fd832`. Two places sized
+per-band CQI by the cell's primary carrier (`CellInfo`'s lowest frequency)
+instead of by the carrier the report belongs to:
+
+- `PhyEnb` built one `LteFeedbackComputationRealistic` with the primary width
+  ("compute feedback for the primary carrier only / TODO") and used it for the
+  SINR vector of every carrier;
+- `LteAmc` (and `D2dAmcHelper`) created every carrier's summary-feedback
+  buffers with the primary width.
+
+With a narrow primary, a wider carrier's report was cut to the primary's
+width and the AMC could never allow its upper bands. With a wide primary, a
+narrower carrier's report read past the end of its SINR vector (undefined
+behavior; six phantom bands with CQI 1 in the reproduction), and the AMC then
+asked `CellInfo::getCellwiseBand` for bands past the carrier.
+
+Correction: the feedback computation takes its band count from the SINR vector
+it is given; `LteAmc` and `D2dAmcHelper` size each carrier's histories with
+`getCarrierNumBands(carrier)`; `LteSummaryBuffer` rejects a per-band report of
+another length instead of truncating it; `CellInfo::getCellwiseBand` rejects
+`index == numBands`, which it used to map onto the next carrier's first band.
+`LteAmc::getSystemNumBands()` still returns the primary width.
+
+Evidence, debug build, seed 0, against a control of the same tree with only
+the nine changed source files restored from pre-fix commit `dc25d5b`:
+
+| Check | Before | After |
+|---|---|---|
+| `UnequalCarrierWidthCqi` (6/12 and 12/6-band cells, stationary UE, Jakes fading, SINR rebuilt independently) | fails: 6 CQIs on the 12-band carrier; 12 on the 6-band one, six of them read past its SINR vector | passes: 72 band CQIs and the allowed bands equal |
+| 10-UE CBR on `test_multiCarrier` at its 1 MB/s offered load, 3 s, 12/6 bands, UL | aborts at 0.173 s in `CellInfo::getCellwiseBand` ("band [7] ... carrier [6]") | completes, 2.972 MB delivered |
+| the same, 12/6 DL | completes, 2.964 MB (an earlier scratch build of the same code aborted at 0.013 s: the phantom bands are undefined behavior, so the outcome varies by build) | completes, 2.968 MB |
+| the same, 6/12 DL / UL | 2.968 / 2.974 MB | 2.970 / 2.970 MB |
+| saturated DL (20 MB/s offered), 3 s, 6/6 and 12/12 | 1.68 and 3.34 MB/s | 1.68 and 3.34 MB/s, identical bytes |
+| saturated DL, 6/12 | 1.66 MB/s: the same as 6/6, the 6 extra bands unused | 2.49 MB/s, about 18/12 of the 6/6 value |
+| saturated DL, 12/6 | 2.16 MB/s | 2.50 MB/s |
+
+These measure what the scheduler can allocate under saturation, not NR
+throughput calibration; delivered bytes at the example's load are equal to
+within noise wherever the unfixed code completes.
+
+Regression checks on the corrected working tree, debug build, 2026-11-01: 20
+unit tests pass; 45 module tests pass (the earlier 44 plus `UnequalCarrierWidthCqi`)
+with the existing `TwoSessionsPerUe` expected failure. All 226 fingerprint
+configurations completed, and all 226 are identical to the same tree built with
+the nine files restored from `dc25d5b` (including the D2D rows and the two
+`test_multiCarrier` rows), so the correction changes no existing equal-width
+example. This is a control comparison; it does not make the stored CSV values match (see section 5
+and `tests/fingerprint/README`).
+
+Not covered: schedulers or allocators that assume equal widths for reasons
+other than CQI (only the shipped CBR DL/UL runs above exercise them); a dedicated
+D2D run with unequal widths (the D2D change is mechanical and the D2D
+fingerprints are unchanged); `LteAllocatorBestFit` still initializes its band
+map from `getSystemNumBands()`, which is harmless because its default entries
+equal the initial ones.
+
 ## 4. Remaining problems and limits
 
 1. **Interference modeling and coverage:** emission-window evaluation now covers
