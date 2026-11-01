@@ -1,0 +1,14 @@
+%description:
+Reject a negative configured dB hysteresis instead of silently enabling
+handover to weaker neighbours. Validation runs even before the first beacon.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.EpcSessionTestNetwork
+**.handoverHysteresis = -0.5dB
+include ../../lib/defaults.ini
+
+%exitcode: 1
+
+%contains: stderr
+handoverHysteresis must be 0..15 dB in 0.5-dB steps

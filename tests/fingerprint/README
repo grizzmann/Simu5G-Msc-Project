@@ -257,3 +257,35 @@ pre-feature local fingerprints. These comparisons do not claim that every
 stored CI row passes locally; CSV baselines remain unchanged pending recording
 in the supported CI environment. The full 226-row suite was not rerun for this
 feature.
+
+Shared handover policy correction (2026-11-01)
+---------------------------------------------
+
+The handover controller now uses explicit nonnegative dB hysteresis (1 dB by
+default), distinct serving/neighbour records, current-decision revalidation,
+optional per-neighbour TTT/L3 filtering and sample expiry. Its old measurement
+sign-dependent divisor is gone; nonzero explicit hysteresisFactor values
+require migration. See doc/ntn-channel-model.md for the policy and limitations.
+
+A final debug sweep against preserved pre-change commit cb2a195 attempted all
+226 configurations. 225 completed; 203 of those have identical fingerprints
+to that control and 22 differ, all in handover-enabled scenarios (including
+LeoPass, LTE handover/D2D, NR multicell/DC, Ethernet/Unstructured handover and
+MEC multiOperator). SatelliteLink is unchanged. Original/NTN-terrestrial UMa
+and RMa pairs remain equal. 12 completed rows match stored expectations and
+213 differ. No expected CSV values were changed or accepted as new CI values.
+
+FileTransfer-D2D now hits the existing H-ARQ busy-process error at 5.143 s.
+The preserved pre-change library completes it with its default divisor but
+fails with the identical error/time when hysteresisFactor=0 causes earlier
+handover. This documents a pre-existing failure exposed by the new timing;
+it is a remaining runtime limitation, not an accepted fingerprint mismatch.
+The final sweep has no other runtime errors. Baseline launch retries repaired
+eight missing showcase/tutorial input copies, with no source changes.
+
+Evidence: /private/tmp/simu5g-handover-a3-w4cf9bzd/fingerprint-comparison.json
+and the original/final runner logs in that directory. Unit and module policy
+checks passed independently (21 and 51, with one existing module expected
+failure), including a real-channel negative-SINR control that fails against
+the pre-change library. Re-record intended handover fingerprints only in the
+supported CI environment after assessing the remaining D2D limitation.

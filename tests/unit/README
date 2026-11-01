@@ -145,3 +145,10 @@ HeaderPacketFilter checks unindexed/indexed protocol and class lookups, packet
 member expressions, absent headers, Ethernet FCS access and name patterns.
 The module-level EthernetSessionQosRuleFields regression exercises the actual
 QoS classification paths with those filters.
+
+HandoverMeasurements checks fixed-dB entry/leave boundaries and signed signal
+values, strongest-neighbour selection in both arrival orders, independent
+serving/candidate records, recovery, entry/leave persistence and interruption,
+expiry, sampling-aware filtering, deliberate signed event offsets, minimum
+coverage recovery and invalid configuration. These are policy examples, not
+channel calibration or complete TS 38.331 conformance tests.

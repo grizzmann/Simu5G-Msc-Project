@@ -1,0 +1,105 @@
+%description:
+The actual terrestrial NR channel produces approximately -5 and -5.3 dB
+beacon SINR for two stationary cells. A UE must keep the stronger serving
+cell. No SINR is injected and no handover command is overridden. The former
+factor-10 policy completes a handover to the weaker cell and fails this test.
+
+%file: HandoverNegativeSinr.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+import simu5g.nodes.gNodeB;
+import simu5g.stack.phy.PhyUe;
+import inet.node.ethernet.Eth10G;
+simple NegativeSinrPhy extends PhyUe { @class(NegativeSinrPhy); }
+simple NegativeSinrChecker { @class(NegativeSinrChecker); }
+network NegativeSinrNetwork extends NrSessionTestNetwork
+{
+    submodules:
+        second: gNodeB;
+        checker: NegativeSinrChecker;
+    connections:
+        upf.pppg++ <--> Eth10G <--> second.ppp;
+        gnb.x2++ <--> Eth10G <--> second.x2++;
+}
+
+%file: HandoverNegativeSinr.cc
+#include <cmath>
+#include <iostream>
+#include <map>
+#include "simu5g/stack/phy/PhyUe.h"
+#include "simu5g/stack/phy/packet/LteAirFrame.h"
+using namespace omnetpp;
+using namespace simu5g;
+namespace HandoverNegativeSinr {
+class NegativeSinrPhy : public PhyUe
+{
+  public:
+    std::map<int, double> measured;
+    void changeServingNode(MacNodeId cell) override
+    {
+        if (num(cell) != 1)
+            throw cRuntimeError("NegativeSinr: UE left its stronger serving cell");
+        PhyUe::changeServingNode(cell);
+    }
+    double computeReceivedBeaconPacketRssi(LteAirFrame *frame, UserControlInfo *info) override
+    {
+        double value = PhyUe::computeReceivedBeaconPacketRssi(frame, info);
+        measured[num(info->getSourceId())] = value;
+        return value;
+    }
+};
+Define_Module(NegativeSinrPhy);
+class NegativeSinrChecker : public cSimpleModule
+{
+  protected:
+    void initialize() override { scheduleAt(SimTime(0.12), new cMessage("check")); }
+    void handleMessage(cMessage *msg) override
+    {
+        delete msg;
+        auto *nic = getParentModule()->getSubmodule("ue", 0)->getSubmodule("cellularNic");
+        auto *phy = check_and_cast<NegativeSinrPhy *>(nic->getSubmodule("nrPhy"));
+        if (phy->measured.size() != 2 || std::abs(phy->measured.at(1) + 5) > 0.01 || std::abs(phy->measured.at(2) + 5.3) > 0.01)
+            throw cRuntimeError("NegativeSinr: channel did not produce the required negative measurements");
+        std::cout << "Real negative-SINR stronger-cell retention PASS" << std::endl;
+    }
+};
+Define_Module(NegativeSinrChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = NegativeSinrNetwork
+sim-time-limit = 0.13s
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.ue[*].cellularNic.nrPhy.typename = "NegativeSinrPhy"
+**.enableHandover = true
+**.enableBeacons = true
+**.dynamicCellAssociation = false
+**.minRssiDefault = false
+**.minRssi = -80dB
+*.gnb.cellInfo.beaconInterval = 20ms
+*.second.cellInfo.beaconInterval = 20ms
+*.gnb.mobility.initialX = 250m
+*.second.mobility.initialX = 750m
+*.gnb.mobility.initialY = 300m
+*.second.mobility.initialY = 300m
+*.ue[*].mobility.initialX = 500m
+*.ue[*].mobility.initialY = 300m
+*.gnb.cellularNic.phy.eNodeBTxPower = -31.72472dBm
+*.second.cellularNic.phy.eNodeBTxPower = -32.02472dBm
+*.gnb.numX2Apps = 1
+*.second.numX2Apps = 1
+*.gnb.x2App[0].server.localPort = 5000
+*.second.x2App[0].server.localPort = 5001
+*.gnb.x2App[0].client.connectAddress = "second%x2ppp0"
+*.second.x2App[0].client.connectAddress = "gnb%x2ppp0"
+**.sctp.nagleEnabled = false
+**.sctp.enableHeartbeats = false
+**.dynamicLos = false
+**.fixedLos = true
+**.fading = false
+**.shadowing = false
+include ../../lib/defaults.ini
+
+%contains: stdout
+Real negative-SINR stronger-cell retention PASS

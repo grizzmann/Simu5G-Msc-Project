@@ -167,10 +167,12 @@ class CarrierBeaconChecker : public cSimpleModule, public cListener
         auto *app = check_and_cast<cModule *>(source);
         const int ue = app->getParentModule()->getIndex();
         require(ue >= 0 && ue < 3, "unexpected CBR receiver");
-        const double t = simTime().dbl();
-        if (t > 0.1 && t < 0.25) ++delivered[ue][0];
-        if (t > 0.8 && t < 1.2) ++delivered[ue][1];
-        if (t > 1.8 && t < 2.2) ++delivered[ue][2];
+        auto *phy = check_and_cast<CarrierBeaconUePhy *>(app->getParentModule()->getSubmodule("cellularNic")->getSubmodule("nrPhy"));
+        const int epoch = (int)phy->cells.size() - 1;
+        // Anchor delivery to actual completed attachments, so nonzero hysteresis,
+        // filtering and TTT cannot make a fixed window count the wrong cell.
+        if (epoch >= 0 && epoch < 3 && simTime().dbl() > phy->cellTimes.back() + 0.1)
+            ++delivered[ue][epoch];
     }
     void finish() override
     {
@@ -230,7 +232,7 @@ sim-time-limit = 2.3s
 **.dynamicCellAssociation = false
 **.minRssiDefault = false
 **.minRssi = -99dB
-**.hysteresisFactor = 0
+**.handoverHysteresis = 0dB
 *.gnb*.cellInfo.beaconInterval = 20ms
 *.gnb*.numX2Apps = 1
 *.gnb*.x2App[*].server.localPort = 5000 + ancestorIndex(1)

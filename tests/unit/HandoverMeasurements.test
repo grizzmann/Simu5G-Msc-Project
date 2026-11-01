@@ -1,0 +1,166 @@
+%description:
+Independent decision examples for the beacon-SINR A3-inspired policy:
+signed measurements, strict dB boundaries, neighbour ranking independent of
+arrival order, serving recovery, missing/stale samples, per-cell TTT,
+entry/leave deadband, sampling-aware filtering and explicit signed offsets.
+These check the policy; actual beacon wiring and handovers have module tests.
+
+%includes:
+#include "PathLossTestUtil.h"
+#include "simu5g/stack/rrc/HandoverMeasurements.h"
+
+%activity:
+using namespace simu5g;
+simu5g::unittest::CaseRecorder check(this, 1e-9);
+using Tracker = simu5g::HandoverMeasurements;
+const auto a = simu5g::MacNodeId(1), b = simu5g::MacNodeId(2), c = simu5g::MacNodeId(3);
+auto t = [](double seconds) { return SimTime(seconds); };
+auto target = [&](Tracker& model, double now) { return num(model.evaluate(a, -80, t(now)).target); };
+auto expect = [&](const char *name, bool condition) { check.expectValue(name, condition, 1); };
+Tracker model;
+Tracker::Config config;
+model.configure(config);
+model.observe(a, -5, 0);
+model.observe(b, -5.3, 0);
+check.expectValue("negative weaker neighbour", target(model, 0), 1);
+model.observe(b, -4, 0);
+check.expectValue("strict equality", target(model, 0), 1);
+model.observe(b, -3.9, 0);
+check.expectValue("negative stronger neighbour", target(model, 0), 2);
+model.observe(a, 5, 0);
+model.observe(b, 5.9, 0);
+check.expectValue("positive inside margin", target(model, 0), 1);
+model.observe(b, 6.1, 0);
+check.expectValue("positive outside margin", target(model, 0), 2);
+
+for (bool reverse : {false, true}) {
+    model.configure(config);
+    // A neighbour may arrive before the first serving beacon (e.g. NTN delay).
+    model.observe(reverse ? c : b, reverse ? -7.5 : -8, 0);
+    check.expectValue("no invented serving measurement", target(model, 0), 1);
+    model.observe(a, -10, 0);
+    model.observe(reverse ? b : c, reverse ? -8 : -7.5, 0);
+    check.expectValue("strongest neighbour without extra hysteresis", target(model, 0), 3);
+    model.observe(a, -7, t(0.000005));
+    check.expectValue("serving recovery cancels target", target(model, 0.000005), 1);
+    check.expectValue("neighbour value stays with its ID", model.find(c, t(0.000005))->value, -7.5);
+}
+
+config.timeToTrigger = t(0.08);
+model.configure(config);
+model.observe(a, -10, 0);
+model.observe(b, -8, t(0.01));
+check.expectValue("TTT starts per neighbour", target(model, 0.01), 1);
+check.expectValue("exact TTT wakeup", model.nextEvaluation(t(0.01))->dbl(), 0.09);
+check.expectValue("TTT before deadline", target(model, 0.089), 1);
+check.expectValue("TTT at deadline", target(model, 0.09), 2);
+model.observe(b, -9.5, t(0.1));
+check.expectValue("deadband blocks new automatic handover", target(model, 0.1), 1);
+expect("A3 event remains active inside deadband", model.find(b, t(0.1))->eventActive);
+model.observe(b, -12, t(0.11));
+target(model, 0.11);
+target(model, 0.189);
+expect("leaving also has TTT", model.find(b, t(0.189))->eventActive);
+target(model, 0.19);
+expect("leaving completes at deadline", !model.find(b, t(0.19))->eventActive);
+
+model.configure(config);
+model.observe(a, -10, 0);
+model.observe(b, -8, 0);
+target(model, 0);
+model.observe(b, -9, t(0.04)); // equality breaks entry persistence
+target(model, 0.04);
+model.observe(b, -8, t(0.05));
+check.expectValue("entry restarts after interruption", target(model, 0.05), 1);
+check.expectValue("old deadline cannot trigger", target(model, 0.08), 1);
+check.expectValue("new deadline triggers", target(model, 0.13), 2);
+
+model.configure(config);
+model.observe(a, -10, 0);
+model.observe(b, -8, 0);
+target(model, 0);
+model.observe(c, -7, t(0.04));
+target(model, 0.04);
+check.expectValue("stronger neighbour has its own pending TTT", target(model, 0.08), 2);
+check.expectValue("stronger neighbour qualifies on its own deadline", target(model, 0.12), 3);
+
+for (bool reverse : {false, true}) {
+    model.configure(Tracker::Config());
+    model.observe(a, -10, 0);
+    model.observe(reverse ? c : b, -8, 0);
+    model.observe(reverse ? b : c, -8, 0);
+    check.expectValue("neighbour tie independent of arrival order", target(model, 0), 2);
+}
+
+config.maxAge = t(0.1);
+model.configure(config);
+model.observe(a, -10, 0);
+model.observe(b, -8, 0);
+target(model, 0);
+model.observe(a, -10, t(0.099));
+check.expectValue("candidate expires at max age", target(model, 0.1), 1);
+expect("expired candidate removed", model.find(b, t(0.1)) == nullptr);
+model.observe(b, -5, t(0.2));
+check.expectValue("stale serving blocks comparison", target(model, 0.2), 1);
+
+config = Tracker::Config();
+config.filterCoefficient = 4;
+model.configure(config);
+model.observe(a, -10, 0);
+model.observe(a, 0, t(0.2));
+check.expectValue("k4 at reference 200 ms", model.find(a, t(0.2))->value, -5);
+model.configure(config);
+model.observe(a, -10, 0);
+model.observe(a, 0, t(0.1));
+check.expectValue("k4 at 100 ms", model.find(a, t(0.1))->value, -10 * std::sqrt(0.5));
+expect("NaN rejected", !model.observe(a, NAN, t(0.11)));
+expect("infinity rejected", !model.observe(a, INFINITY, t(0.11)));
+model.observe(a, 3, t(2.2));
+check.expectValue("expired filter reinitializes", model.find(a, t(2.2))->value, 3);
+
+config = Tracker::Config();
+config.offsetDb = -2;
+model.configure(config);
+model.observe(a, -5, 0);
+model.observe(b, -5.5, 0);
+check.expectValue("intentional signed offset is distinct", target(model, 0), 2);
+config.offsetDb = 0;
+config.hysteresisDb = 0;
+model.configure(config);
+model.observe(a, 0, 0);
+model.observe(b, 0, 0);
+check.expectValue("zero margin tie retains serving", target(model, 0), 1);
+model.observe(b, 0.001, 0);
+check.expectValue("zero margin strictly stronger", target(model, 0), 2);
+
+config.timeToTrigger = t(0.32);
+model.configure(config);
+model.observe(a, -90, 0);
+model.observe(b, -79, 0);
+check.expectValue("coverage recovery bypasses TTT", target(model, 0), 2);
+model.forget(b);
+check.expectValue("measured outage detaches without a target", target(model, 0), 0);
+model.observe(b, -79, 0);
+check.expectValue("detached attachment has no serving comparison", num(model.evaluate(NODEID_NONE, -80, 0).target), 2);
+
+for (int failure = 0; failure < 6; ++failure) {
+    auto invalid = Tracker::Config();
+    if (failure == 0) invalid.hysteresisDb = -0.5;
+    if (failure == 1) invalid.hysteresisDb = 0.1;
+    if (failure == 2) invalid.offsetDb = INFINITY;
+    if (failure == 3) invalid.timeToTrigger = t(-0.1);
+    if (failure == 4) invalid.maxAge = 0;
+    if (failure == 5) invalid.filterCoefficient = 10;
+    bool rejected = false;
+    try { model.configure(invalid); } catch (const cRuntimeError&) { rejected = true; }
+    expect("invalid configuration rejected", rejected);
+}
+check.summary();
+EV << "HANDOVER measurements verified" << endl;
+
+%contains: stdout
+modelfailures=0
+HANDOVER measurements verified
+
+%not-contains: stdout
+FAILED

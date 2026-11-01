@@ -338,6 +338,82 @@ this mapping with four UEs split between 2 and 5 GHz. Beacon transmission
 still requires `enableBeacons`; handover processing requires
 `enableHandover` and an eligible target on the UE's carrier.
 
+### Beacon measurements and handover policy
+
+Handover uses the PHY's **band-averaged beacon SINR in dB**, despite the
+legacy `Rssi` names in its C++ interface. Initial dynamic cell selection uses
+RSRP instead; those initial values are not mixed into the beacon SINR cache.
+The connected-mode controller now uses an **A3-inspired policy**, referencing
+[TS 38.331 v17.0.0](https://www.etsi.org/deliver/etsi_ts/138300_138399/138331/17.00.00_60/ts_138331v170000p.pdf),
+sections 5.5.3.2, 5.5.4.1 and 5.5.4.4 and its Hysteresis IE. The LTE analogue is
+[TS 36.331 v17.4.0](https://www.etsi.org/deliver/etsi_ts/136300_136399/136331/17.04.00_60/ts_136331v170400p.pdf),
+section 5.5.4.4. This does not implement SSB/CSI-RS measurements, measurement
+configuration/report encoding, all RRC event types or a complete standardized
+NTN mobility procedure.
+
+| UE connection-control parameter | Default | Meaning |
+|---|---|---|
+| `handoverHysteresis` | `1dB` | Nonnegative fixed margin, 0..15 dB in 0.5-dB steps |
+| `handoverA3Offset` | `0dB` | Separate intentional signed event bias, -15..15 dB in 0.5-dB steps |
+| `handoverTimeToTrigger` | `0s` | Entry/leave persistence; nonnegative simulation duration |
+| `handoverFilterCoefficient` | `0` | L3-style coefficient k; 0 disables smoothing |
+| `handoverMeasurementMaxAge` | `2s` | Maximum age of a received sample; strictly positive |
+
+With no per-cell or frequency biases, the entry comparison is
+`neighbour > serving + handoverA3Offset + handoverHysteresis`; leaving uses
+`neighbour < serving + handoverA3Offset - handoverHysteresis`.
+Equality does not enter or leave. At zero offset, a -5-dB serving cell with
+1-dB hysteresis cannot be replaced by a -5.3-dB neighbour; the neighbour must
+exceed -4 dB. A negative *configured offset* can intentionally favour a weaker
+neighbour; it is distinct from the former accidentally negative hysteresis.
+The 1-dB default is a simulator policy choice, not a 3GPP/operator default.
+
+Each UE leg keeps separate, timestamped measurements and entry/leave state
+for each cell on its primary carrier. Eligible neighbours are ranked by their
+own filtered value, without applying another hysteresis between neighbours;
+ties use cell ID order. A pending automatic decision is revalidated before
+reporting to the serving base station, so serving recovery or sample expiry
+can cancel it. An active event in the hysteresis deadband does not by itself
+permit a new automatic handover: the current entry comparison must still
+hold. The network retains authority to decline the report or command another
+target. This last selection/revalidation rule is model policy, not a 3GPP
+requirement to always choose the strongest cell.
+
+TTT is evaluated independently per neighbour against retained, fresh samples.
+An entry violation before expiry resets its entry timer; leaving has its own
+persistence timer. The existing 10-us deferred decision/DC coordination delay
+remains separate from TTT and from the modeled execution latency. It batches
+simultaneous arrivals only; the controller does not assume satellite and
+ground beacons arrive together. Samples expire by reception time, including
+when no further beacon arrives. Set maximum age above the beacon interval
+plus reception-delay variation. A missing/stale serving sample blocks normal
+comparison; it does not introduce a new radio-link-failure detector.
+
+Filter coefficients are 0..9, 11, 13, 15, 17 and 19. For a coefficient k,
+`a = 2^(-k/4)` at the specification's 200-ms reference input interval; other
+intervals use `a_dt = 1 - (1-a)^(dt/200ms)` to preserve the time response.
+The first sample, or a sample after expiry, initializes the filter. NaN and
+infinite values cannot enter the measurement cache. TTT accepts arbitrary
+nonnegative durations as a simulation extension; choose a standardized TTT
+value when making a standards-based comparison. Filtering and TTT default to
+zero so their effects can be introduced and studied separately.
+
+Attachment while detached and recovery from a *measured* serving SINR below
+`minRssi` use the strongest fresh candidate above that minimum, bypassing
+normal hysteresis/TTT. With no such candidate a measured outage detaches.
+Forced DC detachment is also separate and cannot be canceled by ordinary
+beacons. These are simulator lifecycle rules, not a full A2/A5/RLF procedure.
+
+The deprecated `hysteresisFactor=0` is accepted as a zero-margin alias;
+`-1` means unused. Other values fail initialization with migration guidance:
+there is no fixed-dB equivalent of dividing a changing SINR by a factor.
+A conflicting zero factor and nonzero explicit margin is also rejected.
+Use `**.handoverHysteresis=0dB` for explicit zero-margin experiments, as
+`CarrierGroups` does. Existing expected fingerprints were not automatically
+re-recorded for this intentional handover behavior change.
+
+### Carrier bandwidth and CQI
+
 Carriers of one cell may have different numbers of bands
 (`componentCarrier[i].numBands`), in either order. A UE's CQI report for a
 carrier has one entry per band of that carrier: the gNB computes it from that

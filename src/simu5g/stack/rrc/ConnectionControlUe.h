@@ -19,6 +19,7 @@
 #include "simu5g/common/LteDefs.h"
 #include "simu5g/common/LteTypes.h"
 #include "simu5g/stack/rrc/ConnectionControlBase.h"
+#include "simu5g/stack/rrc/HandoverMeasurements.h"
 
 namespace simu5g {
 
@@ -49,34 +50,21 @@ class ConnectionControlUe : public ConnectionControlBase
     /** The current serving node */
     MacNodeId servingNodeId_ = NODEID_NONE;
 
-    /** RSSI received from the current serving node */
+    /** Latest filtered beacon SINR of the serving cell (legacy Rssi name). */
     double servingNodeRssi_ = -999.0;
 
-    /** ID of the not-master node from which the highest RSSI was received */
-    MacNodeId candidateServingNodeId_;
+    /** Selected target, current cell when staying attached, or NONE to detach. */
+    MacNodeId candidateServingNodeId_ = NODEID_NONE;
 
-    /** Highest RSSI received from not-master node */
+    /** Measurement belonging to candidateServingNodeId_, never another cell. */
     double candidateServingNodeRssi_ = -999.0;
 
-    /**
-     * Hysteresis threshold to evaluate handover: it introduces a small bias to
-     * avoid multiple subsequent handovers.
-     */
-    double hysteresisThreshold_ = 0;
+    HandoverMeasurements handoverMeasurements_;
+    bool forcedDetachment_ = false;
 
     /**
-     * Value used to divide currentMasterRssi_ and create a hysteresisTh_.
-     * Use zero to have hysteresisTh_ == 0.
-     */
-    double hysteresisFactor_;
-
-    /**
-     * Time interval elapsing from the reception of the first handover broadcast message
-     * to the beginning of the handover procedure.
-     * It must be a small number greater than 0 to ensure that all broadcast messages
-     * are received before evaluating handover.
-     * Note that broadcast messages for handover are always received at the very same time
-     * (at beaconInterval_ seconds intervals).
+     * Deferred decision/DC coordination interval, separate from time-to-trigger.
+     * It batches simultaneous arrivals only; flight time can separate beacons.
      */
     // TODO: bring it to ned par!
     double handoverDelta_ = 0.00001;
@@ -96,6 +84,9 @@ class ConnectionControlUe : public ConnectionControlBase
 
     /** Self message to trigger handover procedure evaluation */
     cMessage *handoverStarter_ = nullptr;
+
+    /** Measurement expiry and per-neighbour event time-to-trigger deadlines. */
+    cMessage *handoverEvaluation_ = nullptr;
 
     // This leg's handover in the making, as (serving node, candidate) when a beacon
     // triggered it, until the leg has handed over or the handover was given up; the
@@ -144,7 +135,8 @@ class ConnectionControlUe : public ConnectionControlBase
      *        insertion/deletion detected".
      */
     virtual void deleteOwnBuffers(MacNodeId servingNodeId, bool localNodeIsBeingDeleted = false);
-    virtual void updateHysteresisThreshold(double rssi);
+    void evaluateHandover(bool scheduleStart = true);
+    bool canMeasureCell(MacNodeId cell) const;
 
     // The control-plane entry point of a base station, through the Binder's node
     // directory; throws if there is none (the UE is attached nowhere)
