@@ -116,3 +116,17 @@ shadowing) run through test-only PHY observers of the real transmit/receive
 paths. lib/check_terrestrial_interference.py rebuilds the emissions and
 independently recalculates each cross-cell DL/UL data and CQI contribution and
 SINR. This verifies the emission-window implementation, not channel calibration.
+
+MultiCarrierBeacons.test covers carrier-specific handover beacons:
+
+    MODE=debug ./runtest MultiCarrierBeacons.test
+
+A terrestrial gNB and a 600-km satellite each broadcast on 2 and 5 GHz.
+Two single-carrier UEs use different frequencies; a third supports both with
+5 GHz primary. Actual beacon arrivals must have the correct carrier and flight
+time, and only a UE's primary carrier may enter handover measurement. Real
+RSSI-driven handovers must produce exactly ground/satellite/ground, including
+no intermediate detached state. CBR delivery is required in each stable
+serving epoch; this does not assert lossless transition behavior. The fixture
+uses illustrative overlapping link budgets and accelerated UE motion to keep
+the run short. The former primary-only beacon implementation fails this test.

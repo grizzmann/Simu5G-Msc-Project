@@ -14,6 +14,32 @@ Correcting state ownership, phase accumulation and radio flight time does not
 implement or calibrate the complete report channel, satellite receiver or NTN
 protocol stack. Background UEs remain explicitly excluded from this study.
 
+The subsequent multi-carrier beacon feature sends one beacon per configured
+base-station carrier rather than advertising only the primary carrier.
+The UE still accepts beacons only on its own primary carrier and matching
+technology. Thus disjoint 2-GHz and 5-GHz UE groups can discover the same
+terrestrial/satellite cells, with each beacon retaining its carrier's flight
+time. `CarrierGroups` is a runnable four-UE example. This simulator feature
+does not add full RAN slice isolation or establish lossless handover; the
+dated verification counts below describe their stated earlier snapshots.
+
+Verification on **2026-11-01**: the current debug library passed 44 module
+tests with the existing `TwoSessionsPerUe` expected failure. `MultiCarrierBeacons`
+requires actual ground/satellite/ground handovers with no intermediate
+detachment, own-primary measurements for disjoint single-carrier UEs and a
+dual-carrier control, independent flight-time checks and CBR delivery in all
+stable serving phases. The same regression fails against the preserved
+pre-feature library on the missing secondary beacon; a zero-flight-time
+control also passes. The four-UE `CarrierGroups` example completed 22 s;
+the 2-GHz group handed directly from cell 1 to cell 2 at 5.052 s and the
+5-GHz group at 3.052 s, with application packets received before and after
+each handover. This establishes the tested carrier-group discovery/handover
+behavior, not zero-loss or calibrated slicing performance. Of 44 selected
+fingerprint controls, 42 were identical to their pre-feature local values;
+two multi-carrier runs changed only event ingredients, with packet and
+statistics ingredients unchanged. The full 226-row suite was not rerun and
+stored CI baselines were not replaced.
+
 ## 1. Status of the six comments
 
 | Comment | Implemented correction | Acceptance evidence |

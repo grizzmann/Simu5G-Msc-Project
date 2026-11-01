@@ -87,6 +87,14 @@ void PhyEnb::handleSelfMessage(cMessage *msg)
     if (msg->isName("beaconStarter")) {
         LteAirFrame *frame = createBeaconMessage();
         sendBroadcast(frame);
+        // Every carrier can be the primary carrier of a different UE group.
+        // Keep the original primary beacon first, including its factory hook,
+        // and advertise each additional carrier once on the same timer.
+        const GHz primaryCarrier = primaryChannelModel_->getCarrierFrequency();
+        for (const auto& [carrierFrequency, channelModel] : channelModel_) {
+            if (carrierFrequency != primaryCarrier)
+                sendBroadcast(createBeaconMessage(carrierFrequency));
+        }
         scheduleAt(NOW + beaconInterval_, msg);
     }
     else {
@@ -110,6 +118,16 @@ LteAirFrame *PhyEnb::createBeaconMessage()
     // current position
     cInfo->setCoord(getRadioPosition());
     return beaconAirFrame;
+}
+
+LteAirFrame *PhyEnb::createBeaconMessage(GHz carrierFrequency)
+{
+    // Use the existing virtual factory for every carrier, so subclasses keep
+    // their beacon metadata. The broadcast path then obtains flight time from
+    // the channel model selected by this frame's carrier frequency.
+    LteAirFrame *frame = createBeaconMessage();
+    check_and_cast<UserControlInfo *>(frame->getControlInfo())->setCarrierFrequency(carrierFrequency);
+    return frame;
 }
 
 

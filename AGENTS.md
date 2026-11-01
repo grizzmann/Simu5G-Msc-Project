@@ -163,6 +163,22 @@ itself authorize fixing every issue described in the documentation.
 - Initial cell selection directly scans Binder candidates; received beacons
   and ongoing handover measurements are additionally limited by channel-control
   neighbor range. Do not conflate these paths.
+- Base stations send one handover beacon per configured carrier at each
+  beacon interval. UEs retain the same-technology and primary-carrier filters;
+  a UE configured for only one frequency can therefore measure either a
+  terrestrial or satellite cell on that frequency even when it is the cell's
+  secondary CC. Each beacon uses its carrier model's flight time. The sender
+  is `PhyEnb.{cc,h,ned}`: preserve primary-first emission and the existing
+  zero-argument virtual beacon factory when constructing additional beacons,
+  so subclass metadata and single-carrier behavior remain consistent.
+  `CarrierGroups` in `simulations/ntn/omnetpp.ini` demonstrates the mapping:
+  each single-carrier NR UE uses `numNrCarriers=1`, and its local
+  `nrChannelModel[0]` may reference either global carrier descriptor. Both
+  target gNBs must configure that frequency. Keep a single-carrier control
+  and `MultiCarrierBeacons.test`; record `NODEID_NONE` transitions in handover
+  assertions so detach/reattach cannot masquerade as direct handover.
+  Carrier groups alone do not implement complete RAN slice admission,
+  scheduling isolation or latency guarantees.
 - **Background UEs are excluded from the current study by the user's explicit
   instruction.** Record known background-only gaps separately; do not expand
   the implementation to fix them without a new user request. Background-cell
@@ -211,3 +227,13 @@ itself authorize fixing every issue described in the documentation.
 - The audit's October 29 SHA-256 table is historical. A completed commit's
   Git tree identifies its source snapshot; do not relabel old hashes as
   current or claim CI baselines/calibration were completed by committing.
+- After the per-carrier beacon feature, the **2026-11-01** debug verification
+  passed **44 module tests** with the same one expected failure. The new
+  regression includes actual ground/satellite/ground handovers without an
+  intermediate detached state, separate 2/5-GHz UE groups, primary filtering
+  for a dual-carrier UE and CBR delivery in every stable serving phase. Its
+  preserved pre-feature library control fails on the missing secondary beacon.
+  All 44 selected fingerprint controls completed: 42 matched the pre-feature
+  local values, and two multi-carrier rows changed only event ingredients
+  (packet/statistics ingredients equal). This is not a new full-suite or CI
+  baseline acceptance result; see tests/fingerprint/README.

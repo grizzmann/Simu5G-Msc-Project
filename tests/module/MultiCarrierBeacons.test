@@ -1,0 +1,305 @@
+%description:
+Real per-carrier beacons and beacon-driven handover with two carrier groups.
+Both the terrestrial and 600-km gNodeBs support 2 and 5 GHz. UE 0 supports
+only 2 GHz; UE 1 only 5 GHz; UE 2 supports both but uses 5 GHz as its primary.
+At an artificial 1000 m/s to keep the test short, the UEs travel outward and
+return through a link-budget crossover. Normal RSSI/hysteresis decisions must
+hand all three from ground to satellite and back while both cells remain
+usable. CBR delivery is required in all three stable serving epochs.
+PHY observers inspect the actual broadcast arrivals before normal filtering,
+check independent NTN flight times, and require only the UE's primary carrier
+to reach the real beacon measurement path. No handover command is injected.
+The primary-only implementation fails because UE 1 never measures a beacon.
+
+%file: MultiCarrierBeacons.ned
+import inet.networklayer.configurator.ipv4.Ipv4NetworkConfigurator;
+import inet.node.ethernet.Eth10G;
+import inet.node.inet.Router;
+import inet.node.inet.StandardHost;
+import simu5g.common.binder.Binder;
+import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
+import simu5g.nodes.NrUe;
+import simu5g.nodes.Upf;
+import simu5g.nodes.gNodeB;
+import simu5g.world.radio.LteChannelControl;
+import simu5g.stack.phy.PhyUe;
+
+simple CarrierBeaconUePhy extends PhyUe { @class(CarrierBeaconUePhy); }
+simple CarrierBeaconChecker
+{
+    parameters:
+        bool expectFlightTime = default(true);
+        @class(CarrierBeaconChecker);
+}
+network MultiCarrierBeaconsNetwork
+{
+    parameters:
+        **.cellularNic.hasSdap = default(true);
+    submodules:
+        channelControl: LteChannelControl;
+        configurator: Ipv4NetworkConfigurator;
+        binder: Binder;
+        coreControl: CoreControl;
+        bearerConfigurator: BearerConfigurator;
+        carrierAggregation: CarrierAggregation;
+        server: StandardHost;
+        router: Router;
+        upf: Upf;
+        gnb1: gNodeB;
+        gnb2: gNodeB;
+        ue[3]: NrUe;
+        checker: CarrierBeaconChecker;
+    connections:
+        server.pppg++ <--> Eth10G <--> router.pppg++;
+        router.pppg++ <--> Eth10G <--> upf.dnPppg;
+        upf.pppg++ <--> Eth10G <--> gnb1.ppp;
+        upf.pppg++ <--> Eth10G <--> gnb2.ppp;
+        gnb1.x2++ <--> Eth10G <--> gnb2.x2++;
+}
+
+%file: MultiCarrierBeacons.cc
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <vector>
+#include "simu5g/stack/phy/PhyUe.h"
+#include "simu5g/stack/phy/packet/LteAirFrame.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+using namespace inet;
+
+namespace MultiCarrierBeacons {
+static void require(bool condition, const char *message)
+{
+    if (!condition)
+        throw cRuntimeError("MultiCarrierBeacons: %s", message);
+}
+class CarrierBeaconUePhy : public PhyUe
+{
+  public:
+    std::map<std::pair<int, int>, int> arrivals;
+    std::map<int, int> measurements;
+    std::map<std::pair<int, int>, simtime_t> lastEmission;
+    std::vector<int> cells;
+    std::vector<double> cellTimes;
+    int secondaryArrivals = 0;
+    int satelliteArrivals = 0;
+
+    void changeServingNode(MacNodeId cell) override
+    {
+        PhyUe::changeServingNode(cell);
+        // Retain NODEID_NONE too: detach/reattach must not masquerade as
+        // a complete handover between two usable cells.
+        if (cells.empty() || cells.back() != num(cell)) {
+            cells.push_back(num(cell));
+            cellTimes.push_back(simTime().dbl());
+        }
+    }
+    double computeReceivedBeaconPacketRssi(LteAirFrame *frame, UserControlInfo *info) override
+    {
+        require(info->getCarrierFrequency() == primaryChannelModel_->getCarrierFrequency(),
+                "a non-primary carrier entered handover measurement");
+        ++measurements[num(info->getSourceId())];
+        return PhyUe::computeReceivedBeaconPacketRssi(frame, info);
+    }
+  protected:
+    void handleAirFrame(cMessage *message) override
+    {
+        auto *frame = check_and_cast<LteAirFrame *>(message);
+        const auto& info = frame->getAdditionalInfo();
+        if (info.getFrameType() == BEACONPKT && info.isNr()) {
+            const int cell = num(info.getSourceId());
+            const int ghz = (int)std::lround(info.getCarrierFrequency().get());
+            require((cell == 1 || cell == 2) && (ghz == 2 || ghz == 5), "unexpected beacon source/carrier");
+            const auto key = std::make_pair(cell, ghz);
+            auto previous = lastEmission.find(key);
+            require(previous == lastEmission.end() || frame->getSendingTime() > previous->second,
+                    "a carrier broadcast more than one beacon for one emission time");
+            lastEmission[key] = frame->getSendingTime();
+            ++arrivals[key];
+            if (getChannelModel(info.getCarrierFrequency()) != nullptr
+                    && info.getCarrierFrequency() != primaryChannelModel_->getCarrierFrequency())
+                ++secondaryArrivals;
+            const double actual = (simTime() - frame->getSendingTime() - frame->getDuration()).dbl();
+            auto *network = getParentModule()->getParentModule()->getParentModule();
+            const bool expectFlightTime = network->getSubmodule("checker")->par("expectFlightTime");
+            if (cell == 2 && expectFlightTime) {
+                // Independently embed the endpoints on a sphere, rather than
+                // calling the model's elevation/slant-range helper.
+                const Coord ue = getCoord();
+                const Coord bs = info.getCoord();
+                const double earth = 6371000;
+                const double radius = earth + bs.z - ue.z;
+                const double theta = std::hypot(bs.x - ue.x, bs.y - ue.y) / earth;
+                const double range = std::hypot(radius * std::sin(theta), radius * std::cos(theta) - earth);
+                // Reception may follow one additional 1-ms mobility report;
+                // the resulting range difference is below 1 ns here.
+                require(std::fabs(actual - range / SPEED_OF_LIGHT) < 1e-9, "incorrect per-carrier NTN beacon flight time");
+            }
+            else
+                require(actual == 0, "zero-delay beacon unexpectedly delayed");
+            if (cell == 2)
+                ++satelliteArrivals;
+        }
+        PhyUe::handleAirFrame(message);
+    }
+};
+Define_Module(CarrierBeaconUePhy);
+
+class CarrierBeaconChecker : public cSimpleModule, public cListener
+{
+    std::array<std::array<int, 3>, 3> delivered{};
+  protected:
+    void finish(cComponent *, simsignal_t) override {}
+    int numInitStages() const override { return inet::NUM_INIT_STAGES; }
+    void initialize(int stage) override
+    {
+        if (stage == inet::INITSTAGE_LAST)
+            getParentModule()->subscribe("cbrRcvdPkt", this);
+    }
+    void handleMessage(cMessage *message) override { delete message; }
+    void receiveSignal(cComponent *source, simsignal_t, intval_t, cObject *) override
+    {
+        auto *app = check_and_cast<cModule *>(source);
+        const int ue = app->getParentModule()->getIndex();
+        require(ue >= 0 && ue < 3, "unexpected CBR receiver");
+        const double t = simTime().dbl();
+        if (t > 0.1 && t < 0.25) ++delivered[ue][0];
+        if (t > 0.8 && t < 1.2) ++delivered[ue][1];
+        if (t > 1.8 && t < 2.2) ++delivered[ue][2];
+    }
+    void finish() override
+    {
+        for (int i = 0; i < 3; ++i) {
+            auto *nic = getParentModule()->getSubmodule("ue", i)->getSubmodule("cellularNic");
+            auto *phy = check_and_cast<CarrierBeaconUePhy *>(nic->getSubmodule("nrPhy"));
+            std::cout << "Carrier beacon transitions UE " << i << ":";
+            for (unsigned j = 0; j < phy->cells.size(); ++j)
+                std::cout << " " << phy->cells[j] << "@" << phy->cellTimes[j];
+            std::cout << " s" << std::endl;
+            require(phy->cells == std::vector<int>({1, 2, 1}), "beacons did not produce complete ground/satellite/ground handovers without detachment");
+            for (int cell : {1, 2}) {
+                for (int ghz : {2, 5})
+                    require(phy->arrivals[{cell, ghz}] > 50, "a configured carrier did not broadcast regularly");
+                require(phy->measurements[cell] > 20, "missing handover measurements on a UE's primary carrier");
+            }
+            require(phy->satelliteArrivals > 100, "missing delayed satellite beacons");
+            require((i == 2) == (phy->secondaryArrivals > 0), "secondary-carrier filter was not exercised");
+            for (int epoch = 0; epoch < 3; ++epoch)
+                require(delivered[i][epoch] > 0, "application delivery did not continue in every serving epoch");
+            std::cout << "Carrier beacon UE " << i << ": ground/satellite/ground, own-carrier measurements, flight time, CBR epochs PASS" << std::endl;
+            std::cout << "Carrier beacon evidence UE " << i << ": CBR stable-epoch packets="
+                      << delivered[i][0] << "/" << delivered[i][1] << "/" << delivered[i][2]
+                      << ", attachment times=" << phy->cellTimes[0] << "/" << phy->cellTimes[1]
+                      << "/" << phy->cellTimes[2] << " s" << std::endl;
+        }
+    }
+};
+Define_Module(CarrierBeaconChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = MultiCarrierBeaconsNetwork
+sim-time-limit = 2.3s
+*.carrierAggregation.numComponentCarriers = 2
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.carrierAggregation.componentCarrier[1].carrierFrequency = 5GHz
+*.carrierAggregation.componentCarrier[*].numerologyIndex = 0
+*.carrierAggregation.componentCarrier[*].numBands = 25
+*.gnb*.cellularNic.numCarriers = 2
+*.gnb*.cellularNic.channelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.gnb*.cellularNic.channelModel[1].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.gnb*.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrPhy.typename = "CarrierBeaconUePhy"
+*.ue[0].cellularNic.numNrCarriers = 1
+*.ue[0].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.ue[1].cellularNic.numNrCarriers = 1
+*.ue[1].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.ue[2].cellularNic.numNrCarriers = 2
+*.ue[2].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.ue[2].cellularNic.nrChannelModel[1].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+**.enableHandover = true
+**.dynamicCellAssociation = false
+**.minRssiDefault = false
+**.minRssi = -99dB
+**.hysteresisFactor = 0
+*.gnb*.cellInfo.beaconInterval = 20ms
+*.gnb*.numX2Apps = 1
+*.gnb*.x2App[*].server.localPort = 5000 + ancestorIndex(1)
+*.gnb1.x2App[0].client.connectAddress = "gnb2%x2ppp0"
+*.gnb2.x2App[0].client.connectAddress = "gnb1%x2ppp0"
+**.sctp.nagleEnabled = false
+**.sctp.enableHeartbeats = false
+*.gnb1.mobility.initialX = 0m
+*.gnb1.mobility.initialY = 0m
+*.gnb1.mobility.initialZ = 25m
+*.gnb2.mobility.initialX = 0m
+*.gnb2.mobility.initialY = 0m
+*.gnb2.mobility.initialZ = 600km
+*.ue[*].mobility.typename = "LinearMobility"
+*.ue[*].mobility.initialX = 1000m
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 1.5m
+*.ue[*].mobility.speed = 1000mps
+*.ue[*].mobility.initialMovementHeading = 0deg
+*.ue[*].mobility.updateInterval = 1ms
+*.ue[*].mobility.constraintAreaMaxX = 2000m
+**.mobility.constraintAreaMaxX = 200km
+**.mobility.constraintAreaMaxY = 200km
+**.mobility.constraintAreaMaxZ = 1000km
+*.channelControl.carrierFrequency = 2GHz
+*.channelControl.pMax = 100000mW
+*.channelControl.sat = -150dBm
+*.channelControl.alpha = 2
+**.scenario = "URBAN_MACROCELL"
+**.dynamicLos = false
+**.fixedLos = true
+**.ntnLos = "los"
+**.terrestrialMaxDistance = -1m
+**.shadowing = false
+**.fading = false
+**.downlinkInterference = false
+**.uplinkInterference = false
+# Test-only powers/gains create an RSSI crossover during the outward leg,
+# while both cells remain well above minRssi. They exercise handover rather
+# than calibrating either platform's antenna or capacity.
+*.gnb1.cellularNic.phy.eNodeBTxPower = 19dBm
+*.gnb2.cellularNic.channelModel[0].antennaGainSatellite = 30dBi
+*.gnb2.cellularNic.channelModel[1].antennaGainSatellite = 38dBi
+**.antennaGainSatellite = 30dBi
+**.antennaGainUeSatellite = 0dBi
+**.eNodeBTxPower = 46dBm
+**.targetBler = 0.01
+**.blerShift = 5
+*.gnb*.cellularNic.mac.harqProcesses = 32
+*.ue[*].cellularNic.nrMac.harqProcesses = 32
+*.ue[*].cellularNic.nrMac.periodicBsrTimer = 10ms
+*.ue[*].numApps = 1
+*.server.numApps = 3
+*.ue[*].app[0].typename = "CbrReceiver"
+*.ue[*].app[0].localPort = 3000
+*.server.app[*].typename = "CbrSender"
+*.server.app[*].packetSize = 100B
+*.server.app[*].samplingTime = 0.02s
+*.server.app[*].destAddress = "ue[" + string(index) + "]"
+*.server.app[*].destPort = 3000
+*.server.app[*].localPort = 3088 + index
+*.server.app[*].startTime = 0.01s
+include ../../lib/defaults.ini
+
+%contains: stdout
+Carrier beacon UE 0: ground/satellite/ground, own-carrier measurements, flight time, CBR epochs PASS
+
+%contains: stdout
+Carrier beacon UE 1: ground/satellite/ground, own-carrier measurements, flight time, CBR epochs PASS
+
+%contains: stdout
+Carrier beacon UE 2: ground/satellite/ground, own-carrier measurements, flight time, CBR epochs PASS
