@@ -289,3 +289,28 @@ checks passed independently (21 and 51, with one existing module expected
 failure), including a real-channel negative-SINR control that fails against
 the pre-change library. Re-record intended handover fingerprints only in the
 supported CI environment after assessing the remaining D2D limitation.
+
+Foreground RAC eligibility correction (2026-11-01)
+--------------------------------------------------
+
+The shared LTE/NR RAC allocator now applies each UE's usable-band restrictions
+to a fresh common-mask copy, preserving common exclusions and shared physical
+occupancy. The pre-fix accumulated mask could block a later UE's free bands
+solely because an earlier UE could not use them.
+
+A full debug sweep attempted 226 rows: 225 complete, 212 reproduce the
+preserved cbd2d05 results and 13 differ (LTE UL/demo/tutorial, NR UL/multicell/
+multi-carrier, mixed DL/UL MEC and TCP infrastructure-mode D2D scenarios).
+Both NTN examples and the original/NTN-terrestrial UMa/RMa controls are
+unchanged. Twelve completed rows match stored values and 213 differ.
+FileTransfer-D2D retains its existing H-ARQ busy-process error at 5.143 s;
+there are no new runtime failures. Expected CSV values remain unchanged.
+
+Independent checks pass: 21 unit tests and 53 module tests, with the existing
+TwoSessionsPerUe expected failure. The two new RAC regressions cover 24 LTE/NR
+allocation examples and fail on the pre-fix library. Actual controlled-SINR
+traffic removes B's avoidable 22-ms grant wait, both on the ground and with
+600-km NTN flight time. Evidence is in
+/private/tmp/simu5g-rac-fix-rhs_l9lm/fingerprint-comparison.json and its sibling
+logs. These results do not establish statistical calibration or CI baseline
+acceptance; no expectation was re-recorded to conceal the change.

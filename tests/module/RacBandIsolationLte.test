@@ -1,0 +1,53 @@
+%description:
+The shared RAC eligibility-isolation regression on the synchronous LTE
+scheduler. The same twelve allocation examples as RacBandIsolationNr use
+real initialized LTE RRC/AMC/allocator state and controlled per-UE inputs.
+
+%file: RacBandIsolationLte.ned
+import simu5g.test.moduletest.lib.EpcSessionTestNetwork;
+import simu5g.stack.mac.LteMacEnb;
+import simu5g.stack.mac.scheduler.LteSchedulerEnbUl;
+simple IsolationLteScheduler extends LteSchedulerEnbUl {
+    parameters:
+        string rat = "LTE";
+        @class(IsolationLteScheduler);
+}
+module IsolationLteMac extends LteMacEnb {
+    parameters:
+        ulSchedulerType @enum(LteSchedulerEnbUl,IsolationLteScheduler) = default("IsolationLteScheduler");
+}
+simple IsolationLteChecker {
+    parameters:
+        string schedulerModule = "^.eNB.cellularNic.mac.schedulerUl";
+        @class(IsolationLteChecker);
+}
+network RacBandIsolationLteNetwork extends EpcSessionTestNetwork {
+    parameters:
+        numUe = 2;
+    submodules:
+        checker: IsolationLteChecker;
+}
+
+%file: RacBandIsolationLte.cc
+#include "RacBandIsolation.h"
+#include "simu5g/stack/mac/scheduler/LteSchedulerEnbUl.h"
+namespace RacBandIsolationLte {
+class IsolationLteScheduler : public simu5g::moduletest::rac::Scheduler<simu5g::LteSchedulerEnbUl> {};
+Define_Module(IsolationLteScheduler);
+class IsolationLteChecker : public simu5g::moduletest::rac::Checker {};
+Define_Module(IsolationLteChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = RacBandIsolationLteNetwork
+sim-time-limit = 0.031s
+*.eNB.cellularNic.mac.typename = "IsolationLteMac"
+*.ue[*].servingNodeId = 1
+**.numBands = 6
+**.fading = false
+**.shadowing = false
+include ../../lib/defaults.ini
+
+%contains: stdout
+RAC band isolation LTE: 12 cases PASS

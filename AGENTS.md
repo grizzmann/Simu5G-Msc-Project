@@ -227,6 +227,15 @@ itself authorize fixing every issue described in the documentation.
 - The unequal-width correction changes the constructor and layout of
   `LteFeedbackComputationRealistic`. Rebuild external probes/plugins against
   the current headers and library before using them as verification evidence.
+- Foreground RAC scheduling (`LteSchedulerEnbUl::racschedule`, inherited by
+  the NR scheduler) must preserve the caller's common band mask and apply each
+  UE's AMC eligibility to a fresh working copy. Keep actual occupancy in the
+  shared allocator; do not reset resources between users. A null common mask
+  must also create fresh storage per UE without retaining a loop-local pointer.
+  This corrects accidental intersections between different UEs' eligibility;
+  it does not permit a UE to use unsupported carriers or reserved bands.
+  `RacBandIsolationLte.test`, `RacBandIsolationNr.test` and
+  `lib/RacBandIsolation.h` check both RATs.
 - **Background UEs are excluded from the current study by the user's explicit
   instruction.** Record known background-only gaps separately; do not expand
   the implementation to fix them without a new user request. Background-cell
@@ -325,3 +334,26 @@ itself authorize fixing every issue described in the documentation.
   at the same time. This is a remaining runtime limitation, not a passing
   fingerprint or a D2D fix. Report its changed exposure explicitly. These
   runs do not establish release-mode verification or calibrated mobility.
+
+- After the foreground RAC band-mask correction (**2026-11-01**, debug),
+  21 unit tests and 53 module tests pass, plus the existing `TwoSessionsPerUe`
+  expected failure. Two new regressions cover 12 allocation examples each:
+  disjoint/overlapping profiles in both orders, common exclusions, an
+  ineligible first UE, identical profiles, genuine exhaustion, all-reserved
+  resources, null input, pre-existing occupancy and CQI-zero fallback. They
+  check unchanged common masks, valid per-UE grants and no double allocation;
+  both fail against the preserved `cbd2d05` library. These are controlled
+  scheduler examples after real RRC/AMC initialization, not PRACH conformance.
+- Actual two-UE RAC/CBR controls with controlled channel SINR remove the
+  previous 22-ms avoidable wait: both ground UEs receive two RBs at 52 ms;
+  both 600-km NTN UEs receive them at 54 ms rather than B waiting until 76 ms.
+  The latter retains measured 2.001379568-ms flight time and delivers
+  18000/18000 application bytes in 0.3 s (pre-fix 18000/16000). These are
+  scenario controls, not calibrated access-latency targets.
+- The RAC follow-up attempted all 226 fingerprint rows: 225 complete, 212
+  reproduce the preserved `cbd2d05` results and 13 differ. Twelve completed
+  rows match stored CSV values and 213 differ. Original/NTN-terrestrial UMa
+  and RMa pairs and both NTN example rows are unchanged. The existing
+  `FileTransfer-D2D` H-ARQ error still occurs at 5.143 s; there are no new
+  runtime failures. Expected CSVs are unchanged. Background UE and unrelated
+  retransmission-mask paths were not expanded or validated by this fix.
