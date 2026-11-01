@@ -236,3 +236,24 @@ The stored values in simulations.csv and simulations_d2d.csv were not
 replaced: the stored terrestrial rows are CI recordings that this machine
 does not reproduce, so the 61 rows, LeoPass included, must be re-recorded in
 the CI environment after this change is accepted.
+
+Per-carrier handover beacons (2026-11-01)
+---------------------------------------
+
+Base stations now advertise every configured carrier at each beacon interval.
+UEs retain their primary-carrier and technology filters. MultiCarrierBeacons
+independently checks actual reception, filtering, flight time and real
+terrestrial/satellite handover for separate carrier groups; the pre-change
+library fails because its secondary carrier never broadcasts.
+
+All 44 selected NTN, handover, dual-connectivity, multi-carrier and numerology
+controls completed without runtime errors. Against the pre-change local
+fingerprints, 42 were identical. Only nr/test_multiCarrier's MultiCarrier-CBR-DL
+and MultiCarrier-CBR-UL changed tplx/tilx through the additional beacon events;
+their ~tNl and sz remained identical. The new local event ingredients are
+90a2-18ec/tplx;bbb3-28a7/tilx for DL and
+3c8b-6d0d/tplx;cc55-83d0/tilx for UL. SatelliteLink and LeoPass retain their
+pre-feature local fingerprints. These comparisons do not claim that every
+stored CI row passes locally; CSV baselines remain unchanged pending recording
+in the supported CI environment. The full 226-row suite was not rerun for this
+feature.

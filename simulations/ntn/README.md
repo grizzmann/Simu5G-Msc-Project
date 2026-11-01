@@ -15,6 +15,7 @@ Simu5G environments. With a release library, from this directory:
 ```sh
 simu5g -u Cmdenv -f omnetpp.ini -c SatelliteLink -r 0
 simu5g -u Cmdenv -f omnetpp.ini -c LeoPass -r 0
+simu5g -u Cmdenv -f omnetpp.ini -c CarrierGroups -r 0
 ```
 
 The `simu5g` wrapper selects release libraries. For matching debug builds use
@@ -23,6 +24,7 @@ the existing debug wrapper instead:
 ```sh
 simu5g_dbg -u Cmdenv -f omnetpp.ini -c SatelliteLink -r 0
 simu5g_dbg -u Cmdenv -f omnetpp.ini -c LeoPass -r 0
+simu5g_dbg -u Cmdenv -f omnetpp.ini -c CarrierGroups -r 0
 ```
 
 Both wrappers prepare NED paths from the sourced project environments. See
@@ -72,6 +74,46 @@ simu5g_dbg -u Cmdenv -c LeoPass -r 0 '--**.satelliteDoppler=true'
 ```
 
 Geometry compatibility alone does not reproduce old fading/zero-delay runs.
+
+## CarrierGroups
+
+This configuration demonstrates frequency-separated UE groups on a terrestrial
+gNB and a 600-km satellite gNB. Both cells configure 5 GHz as their primary CC
+and 2 GHz as their secondary CC, and broadcast a beacon on each carrier.
+
+| UE group | NR carrier configuration | Handover measurement |
+|---|---|---|
+| `ue[0]`, `ue[1]` | One carrier, mapped to the 2-GHz descriptor | The 2-GHz beacon from each cell |
+| `ue[2]`, `ue[3]` | One carrier, mapped to the 5-GHz descriptor | The 5-GHz beacon from each cell |
+
+Each UE's local `nrChannelModel[0]` is its primary carrier even when it maps to
+the gNB's secondary CC. The PHY retains its own-primary-carrier and
+same-technology beacon filters. No unsupported-carrier beacon becomes a
+handover measurement.
+
+All four UEs start attached to the ground cell and move away at 30 m/s, from
+1000 to 1660 m over 22 s. With fixed LOS and fading/shadowing off, the ground
+link initially wins and then weakens below the satellite within overlapping
+coverage. The ground transmit power is 15 dBm; constant satellite gains are
+38 dBi at 5 GHz and 30 dBi at 2 GHz. These illustrative budgets place the
+crossovers within the short path, with zero handover hysteresis and no
+terrestrial distance cutoff. They are not calibrated antenna/coverage models.
+The satellite is stationary to isolate this carrier-group demonstration.
+Each UE receives its own 100-B downlink CBR stream every 20 ms.
+Service-link flight time, 32 matching H-ARQ processes and NR slot alignment
+remain enabled.
+
+In the verified debug run (`-r 0`), the 2-GHz UEs moved directly from ground
+cell 1 to satellite cell 2 at about 5.052 s; the 5-GHz UEs did so at about
+3.052 s. Every UE received application data before and after its handover,
+without an intermediate detached serving-cell state.
+
+Inspect each UE's NR `servingCell` vector and CBR receive statistics when
+adapting the example. The feature supports frequency separation for RAN
+slicing experiments; it does not add slice admission control, dedicated
+schedulers, latency guarantees or lossless handover. The 5-GHz satellite link
+uses the model's documented automatic S-band table choice below 6 GHz; this
+example does not establish a calibrated 5-GHz NTN channel.
 
 ## Important settings
 
@@ -126,7 +168,7 @@ the 5 ms of the zero-delay control plus the flight time d = 2.002601 ms plus
 the 10 us alignment guard. With `'--**.slotAlignment=false'` each reception
 waits for the gNB's own slot boundary and the delay rounds up to 8 ms.
 
-Both examples set 32 H-ARQ processes on every base-station MAC and on the
+The examples set 32 H-ARQ processes on every base-station MAC and on the
 UE's NR leg (the counts must be equal at both ends). With the NR default of 5
 the flight round trip stalls H-ARQ: a saturated SatelliteLink downlink then
 carries 44% of its zero-delay throughput; the UE warns and records
@@ -135,8 +177,10 @@ carries 44% of its zero-delay throughput; the UE warns and records
 
 With flight time, multi-cell interference is taken from the interferers'
 emissions that arrive during each reception (overlap-weighted slot occupancy,
-no symbol-level model); both examples have a single UE, so neither cell sees
-interference from allocations of the other. Flight time uses endpoint positions at
+no symbol-level model). `SatelliteLink` and `LeoPass` have a single UE, so
+neither cell sees interference from allocations of the other. `CarrierGroups`
+has two UEs on each carrier and uses the ordinary multi-cell interference path.
+Flight time uses endpoint positions at
 emission. Feeder links, timestamped UE-side CQI measurements and full NTN timer
 adaptations are not implemented. Background UEs are excluded. See the audit
 before interpreting latency, TCP, beam-edge or full-standard compliance results.

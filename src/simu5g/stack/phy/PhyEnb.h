@@ -50,6 +50,9 @@ class PhyEnb : public PhyBase
     virtual LteFeedbackComputation *getFeedbackComputationFromName(std::string name, ParameterMap& params);
     virtual void initializeFeedbackComputation();
     virtual LteAirFrame *createBeaconMessage();
+    /// Creates a separate beacon for an additional configured carrier using
+    /// the same virtual factory as the primary-carrier beacon.
+    LteAirFrame *createBeaconMessage(GHz carrierFrequency);
 
     virtual void emitDistanceFromMaster() {}
 

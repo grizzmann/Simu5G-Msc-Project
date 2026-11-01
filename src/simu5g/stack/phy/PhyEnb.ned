@@ -30,8 +30,9 @@ simple PhyEnb extends PhyBase
         // handover is enabled.
         bool enableHandover = default(false);
 
-        // Enables broadcasting periodic beacons (at cellInfo.beaconInterval). Beacons are the
-        // measurement signal UEs use both for handover feasibility assessment and for radio
+        // Enables broadcasting a beacon on every configured component carrier at
+        // cellInfo.beaconInterval. Each UE measures its own primary carrier for handover.
+        // Beacons are the measurement signal UEs use for handover feasibility assessment and radio
         // link monitoring (RLF detection), decoupled from enableHandover so radio link
         // monitoring can run without handover. Defaults to enableHandover (beacons flow
         // exactly when handover is enabled). cellInfo.beaconInterval must be positive: a

@@ -320,6 +320,31 @@ Ongoing received beacons/measurements and handover still need adequate radio
 neighbor range. Do not interpret successful initial association as proof of
 correct beacon coverage.
 
+Base stations broadcast a separate handover beacon on every configured
+carrier at each beacon interval. The beacon's frequency and propagation
+delay come from that carrier's channel model. A UE processes only beacons of
+the matching technology on its own primary carrier; supporting another
+carrier does not make that carrier an additional handover measurement source.
+This lets a 2-GHz-only group and a 5-GHz-only group both measure the same
+terrestrial and satellite gNBs when both gNBs configure those two carriers.
+The gNB's primary carrier need not match every UE group's carrier.
+
+For an NR UE group, configure one `cellularNic.nrChannelModel[0]` and point
+its `componentCarrierModule` at the intended descriptor in the network's
+`carrierAggregation`. Set `cellularNic.numNrCarriers=1` for each UE and
+configure both channel models on each gNB. The
+`CarrierGroups` configuration in `simulations/ntn/omnetpp.ini` demonstrates
+this mapping with four UEs split between 2 and 5 GHz. Beacon transmission
+still requires `enableBeacons`; handover processing requires
+`enableHandover` and an eligible target on the UE's carrier.
+
+This is frequency separation for RAN slicing experiments, not complete slice
+admission control, scheduler isolation or guaranteed uninterrupted handover.
+Data remains governed by the existing carrier schedulers and handover/RLC
+procedures. The broad channel-control range is shared discovery machinery;
+it does not transmit a beacon at a different frequency or replace the
+per-carrier attenuation and flight-time calculations.
+
 `PhyBase::sendUnicast()` and the supplied networks' `LteChannelControl`
 broadcast path now ask the carrier model for flight time. NTN links add the
 selected geometry's slant range divided by c to data, feedback and beacons;
@@ -544,7 +569,8 @@ MODE=debug ./runtest NtnLosConsistency.test NtnRuntime.test \
     NtnSlotAlignment.test NtnSlotAlignmentGuard.test \
     NtnInterferenceTiming.test NtnInterferenceMixedNumerology.test \
     NtnLinkWithoutUeId.test NtnAnisotropicPlatformUeFirst.test \
-    HarqProcessMismatch.test UlHarqNoFreeProcess.test TerrestrialDoppler.test
+    HarqProcessMismatch.test UlHarqNoFreeProcess.test TerrestrialDoppler.test \
+    MultiCarrierBeacons.test
 ```
 
 These assert dynamic LOS consistency through movement/elevation redraws in
@@ -577,6 +603,15 @@ NtnAnisotropicPlatformUeFirst requires an ANISOTROPIC platform to be rejected
 at initialization also when the UEs precede it. The H-ARQ tests reject unequal
 process counts and require that a saturated UL UE never discards a PDU for
 lack of a process.
+
+MultiCarrierBeacons observes actual 2- and 5-GHz broadcasts from a terrestrial
+cell and a 600-km satellite. Two UEs each support only one carrier; a third
+supports both with 5 GHz primary. The regression requires only own-primary
+beacons to reach the measurement path, checks satellite flight time against
+an independent spherical calculation, and requires real beacon-driven
+ground-to-satellite-to-ground handovers with CBR delivery in each stable
+serving epoch. It does not inject a handover command or require lossless
+delivery during the transition itself.
 
 The current study excludes background UEs. Known background-only limitations
 are recorded in the audit rather than silently expanding this implementation.
