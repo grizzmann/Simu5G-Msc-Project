@@ -215,8 +215,8 @@ unsigned int CellInfo::getCellwiseBand(GHz carrierFrequency, Band index)
     if (it == carrierMap_.end())
         throw cRuntimeError("CellInfo::getCellwiseBand - Carrier %f is not used on node %hu", carrierFrequency.get(), num(cellId_));
 
-    if (index > it->second.numBands)
-        throw cRuntimeError("CellInfo::getCellwiseBand - Selected band [%d] is greater than the number of available bands on this carrier [%d]", index, it->second.numBands);
+    if (index >= it->second.numBands)
+        throw cRuntimeError("CellInfo::getCellwiseBand - Selected band [%d] is not among the %d bands of this carrier", index, it->second.numBands);
 
     return it->second.firstBand + index;
 }

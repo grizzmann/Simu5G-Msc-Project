@@ -338,6 +338,20 @@ this mapping with four UEs split between 2 and 5 GHz. Beacon transmission
 still requires `enableBeacons`; handover processing requires
 `enableHandover` and an eligible target on the UE's carrier.
 
+Carriers of one cell may have different numbers of bands
+(`componentCarrier[i].numBands`), in either order. A UE's CQI report for a
+carrier has one entry per band of that carrier: the gNB computes it from that
+carrier's own SINR vector, and the AMC keeps a feedback history per carrier of
+that carrier's width. (The cell's "primary" carrier in `CellInfo` is the
+lowest-frequency one, whatever order the PHY lists its carriers in.) Before
+2026-11-01 both were sized by the primary carrier, so a wider secondary carrier
+lost its upper bands and a narrower one read past its SINR vector and could stop
+the run with `CellInfo::getCellwiseBand ... Selected band [7]`; the
+[audit](ntn-tr38811-audit.md#carrier-widths-and-cqi-feedback-2026-11-01) has
+the measurements. A per-band report whose length differs from its carrier's is
+now an error. This covers the CQI and AMC path, not any other width assumption
+of the schedulers.
+
 This is frequency separation for RAN slicing experiments, not complete slice
 admission control, scheduler isolation or guaranteed uninterrupted handover.
 Data remains governed by the existing carrier schedulers and handover/RLC

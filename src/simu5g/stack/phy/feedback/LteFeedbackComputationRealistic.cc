@@ -20,7 +20,7 @@ namespace simu5g {
 using namespace omnetpp;
 
 
-LteFeedbackComputationRealistic::LteFeedbackComputationRealistic(Binder *binder, double targetBler, unsigned int numBands) : targetBler_(targetBler), numBands_(numBands), phyPisaData_(&(binder->phyPisaData))
+LteFeedbackComputationRealistic::LteFeedbackComputationRealistic(Binder *binder, double targetBler) : targetBler_(targetBler), phyPisaData_(&(binder->phyPisaData))
 {
     baseMin_.resize(phyPisaData_->nCqi(), 2);
 }
@@ -128,7 +128,7 @@ LteFeedbackDoubleVector LteFeedbackComputationRealistic::computeFeedback(Feedbac
                 // Generate feedback for txmode z
                 fb.setRankIndicator(rank);
                 fb.setAntenna((Remote)j);
-                generateBaseFeedback(numBands_, numPreferredBands, fb, fbType, antennaCws[(Remote)j], rbAllocationType, (TxMode)z, snr);
+                generateBaseFeedback(snr.size(), numPreferredBands, fb, fbType, antennaCws[(Remote)j], rbAllocationType, (TxMode)z, snr);
             }
             fbvv[j][z] = fb;
         }
@@ -153,7 +153,7 @@ LteFeedbackVector LteFeedbackComputationRealistic::computeFeedback(const Remote 
             // Generate feedback for txmode z
             fb.setRankIndicator(rank);
             fb.setAntenna(remote);
-            generateBaseFeedback(numBands_, numPreferredBands, fb, fbType, antennaCws, rbAllocationType, (TxMode)z, snr);
+            generateBaseFeedback(snr.size(), numPreferredBands, fb, fbType, antennaCws, rbAllocationType, (TxMode)z, snr);
         }
         fbv[z] = fb;
     }
@@ -173,7 +173,7 @@ LteFeedback LteFeedbackComputationRealistic::computeFeedback(const Remote remote
     // Set the remote in the feedback object
     fb.setAntenna(remote);
     fb.setTxMode(txmode);
-    generateBaseFeedback(numBands_, numPreferredBands, fb, fbType, antennaCws, rbAllocationType, txmode, snr);
+    generateBaseFeedback(snr.size(), numPreferredBands, fb, fbType, antennaCws, rbAllocationType, txmode, snr);
     return fb;
 }
 

@@ -29,9 +29,13 @@ void LteSummaryBuffer::createSummary(LteFeedback fb) {
         // CQI
         if (fb.hasBandCqi()) { // Per-band
             std::vector<CqiVector> cqi = fb.getBandCqi();
-            for (Codeword cw = 0; cw < cqi.size(); ++cw)
+            for (Codeword cw = 0; cw < cqi.size(); ++cw) {
+                if (cqi.at(cw).size() != totBands_)
+                    throw cRuntimeError("per-band CQI feedback has %zu bands, but this carrier has %g",
+                            cqi.at(cw).size(), totBands_);
                 for (Band i = 0; i < totBands_; ++i)
                     cumulativeSummary_.setCqi(cqi.at(cw).at(i), cw, i);
+            }
         }
         else {
             if (fb.hasWbCqi()) { // Wide-band

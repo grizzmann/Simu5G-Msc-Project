@@ -391,8 +391,7 @@ LteFeedbackComputation *PhyEnb::getFeedbackComputationFromName(std::string name,
         }
         LteFeedbackComputation *fbcomp = new LteFeedbackComputationRealistic(
                 binder_,
-                targetBler,
-                cellInfo_->getNumBands());
+                targetBler);
         return fbcomp;
     }
     else
@@ -405,11 +404,9 @@ void PhyEnb::initializeFeedbackComputation()
 
     double targetBler = par("targetBler");
 
-    // compute feedback for the primary carrier only
-    // TODO add support for feedback computation for all carriers
-    lteFeedbackComputation_ = new LteFeedbackComputationRealistic(
-            binder_,
-            targetBler, cellInfo_->getPrimaryCarrierNumBands());
+    // One computation serves every carrier: a feedback has as many bands as the
+    // SINR of its carrier, whatever the width of the cell's other carriers.
+    lteFeedbackComputation_ = new LteFeedbackComputationRealistic(binder_, targetBler);
 
     EV << "Feedback Computation \"" << name << "\" loaded." << endl;
 }

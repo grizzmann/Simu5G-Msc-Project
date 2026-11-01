@@ -117,6 +117,22 @@ paths. lib/check_terrestrial_interference.py rebuilds the emissions and
 independently recalculates each cross-cell DL/UL data and CQI contribution and
 SINR. This verifies the emission-window implementation, not channel calibration.
 
+UnequalCarrierWidthCqi.test covers carriers of different widths:
+
+    MODE=debug ./runtest UnequalCarrierWidthCqi.test
+
+One cell has a 6-band 2.0 GHz primary carrier and a 12-band 2.2 GHz carrier;
+the other has a 12-band 2.4 GHz primary carrier and a 6-band 2.6 GHz carrier,
+declared in the opposite order. Each serves a stationary UE with Jakes fading
+(so the bands differ). The checker rebuilds the SINR of the UE's reports on
+each carrier and direction, maps every band to a CQI with the CQI definition,
+and requires the AMC's summary feedback to have exactly that carrier's bands
+and CQIs, and the bands the AMC allows the UE (ROBUST_CQI) to be those the CQIs
+select, in the carrier's cell-wide band range. Against the previous code the
+12-band carrier of the first cell kept only 6 CQIs, and the 6-band carrier of
+the second cell kept 12, six of them read past its SINR vector. It checks the
+CQI/AMC bookkeeping only, not scheduling or throughput.
+
 MultiCarrierBeacons.test covers carrier-specific handover beacons:
 
     MODE=debug ./runtest MultiCarrierBeacons.test

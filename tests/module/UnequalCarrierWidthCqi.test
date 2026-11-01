@@ -1,0 +1,287 @@
+%description:
+Carriers of a cell need not have the same number of bands. The CQI report of a
+UE on a carrier has one entry per band of that carrier, in the gNB's feedback
+computation and in the AMC's feedback history, whichever carrier is the cell's
+primary one (the lowest frequency, in CellInfo):
+
+- gnb1 has a 6-band 2.0 GHz carrier (primary) and a 12-band 2.2 GHz carrier;
+- gnb2 has a 12-band 2.4 GHz carrier (primary) and a 6-band 2.6 GHz carrier,
+  declared in the opposite order, so that the carrier the PHY lists first is
+  not the one CellInfo calls primary.
+
+Each cell serves a stationary UE that reports on both carriers, with Jakes
+fading and no interference or mobility, so that the per-band SINR differs
+between bands and is the same whenever it is evaluated. After the reports, the
+checker reconstructs the SINR the gNB saw on each carrier (UL and DL), maps
+every band to a CQI with the CQI definition of the feedback computation (the
+CQI whose BLER at that SINR is nearest to targetBler), and requires that
+
+- the AMC's summary feedback of each carrier and direction has exactly the
+  carrier's band count and exactly those CQIs;
+- the bands the AMC allows the UE on each carrier (ROBUST_CQI: the bands at or
+  above the mean CQI) are those of this CQI vector, offset to the carrier's
+  cell-wide band range, so that the upper bands of the 12-band carriers are
+  usable.
+
+%file: UnequalCarrierWidthCqi.ned
+import inet.networklayer.configurator.ipv4.Ipv4NetworkConfigurator;
+import inet.node.ethernet.Eth10G;
+import inet.node.inet.Router;
+import inet.node.inet.StandardHost;
+import simu5g.common.binder.Binder;
+import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
+import simu5g.nodes.NrUe;
+import simu5g.nodes.Upf;
+import simu5g.nodes.gNodeB;
+import simu5g.world.radio.LteChannelControl;
+
+simple CarrierWidthChecker { @class(CarrierWidthChecker); }
+network UnequalCarrierWidthNetwork
+{
+    parameters:
+        **.cellularNic.hasSdap = default(true);
+    submodules:
+        channelControl: LteChannelControl;
+        configurator: Ipv4NetworkConfigurator;
+        binder: Binder;
+        coreControl: CoreControl;
+        bearerConfigurator: BearerConfigurator;
+        carrierAggregation: CarrierAggregation;
+        server: StandardHost;
+        router: Router;
+        upf: Upf;
+        gnb1: gNodeB;
+        gnb2: gNodeB;
+        ue[2]: NrUe;
+        checker: CarrierWidthChecker;
+    connections:
+        server.pppg++ <--> Eth10G <--> router.pppg++;
+        router.pppg++ <--> Eth10G <--> upf.dnPppg;
+        upf.pppg++ <--> Eth10G <--> gnb1.ppp;
+        upf.pppg++ <--> Eth10G <--> gnb2.ppp;
+}
+
+%file: UnequalCarrierWidthCqi.cc
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <set>
+#include <sstream>
+#include <vector>
+#include "simu5g/common/binder/Binder.h"
+#include "simu5g/common/blerCurves/PhyPisaData.h"
+#include "simu5g/common/cellInfo/CellInfo.h"
+#include "simu5g/stack/mac/LteMacEnb.h"
+#include "simu5g/stack/mac/amc/LteAmc.h"
+#include "simu5g/stack/mac/amc/UserTxParams.h"
+#include "simu5g/stack/phy/PhyBase.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+
+namespace UnequalCarrierWidthCqi {
+
+// The CQI of a SINR: the one whose BLER at the SINR (rounded to a dB) is
+// nearest to the target, 0 below and 15 above the range of the BLER curves.
+static int cqiOf(Binder *binder, double targetBler, double sinr)
+{
+    PhyPisaData& curves = binder->phyPisaData;
+    const int dB = (int)std::floor(sinr + 0.5);
+    if (dB <= curves.minSnr())
+        return 0;
+    if (dB > curves.maxSnr())
+        return 15;
+    int best = 0;
+    double nearest = 2;
+    for (int cqi = 1; cqi <= curves.nCqi(); ++cqi) {
+        const double distance = std::fabs(targetBler - curves.getBler(0 /* SINGLE_ANTENNA_PORT0 */, cqi, dB));
+        if (distance <= nearest) {
+            nearest = distance;
+            best = cqi;
+        }
+    }
+    return best;
+}
+
+static std::string show(const std::vector<int>& v)
+{
+    std::ostringstream os;
+    for (size_t i = 0; i < v.size(); ++i)
+        os << (i ? "," : "") << v[i];
+    return os.str();
+}
+
+class CarrierWidthChecker : public cSimpleModule
+{
+  public:
+    CarrierWidthChecker() : cSimpleModule(1024 * 1024) {}
+
+    void activity() override
+    {
+        auto *net = getSystemModule();
+        auto *binder = check_and_cast<Binder *>(net->getSubmodule("binder"));
+
+        wait(0.2);  // many reports (every 6 ms) on every carrier
+
+        // gnb, the UE it serves, the widths and frequencies it was configured with
+        struct Cell { const char *gnb; const char *ue; std::vector<std::pair<double, unsigned>> carriers; };
+        const std::vector<Cell> cells = {
+            { "gnb1", "ue[0]", { { 2.0, 6 }, { 2.2, 12 } } },
+            { "gnb2", "ue[1]", { { 2.4, 12 }, { 2.6, 6 } } },
+        };
+
+        int carriersChecked = 0, bandsChecked = 0, distinctCqiVectors = 0, upperBandsAllowed = 0;
+        for (const Cell& cell : cells) {
+            auto *gnbPhy = check_and_cast<PhyBase *>(net->getModuleByPath((std::string(cell.gnb) + ".cellularNic.phy").c_str()));
+            auto *uePhy = check_and_cast<PhyBase *>(net->getModuleByPath((std::string(cell.ue) + ".cellularNic.nrPhy").c_str()));
+            auto *amc = check_and_cast<LteMacEnb *>(net->getModuleByPath((std::string(cell.gnb) + ".cellularNic.mac").c_str()))->getAmc();
+            CellInfo *cellInfo = binder->getCellInfoByNodeId(gnbPhy->getMacNodeId());
+            const MacNodeId gid = gnbPhy->getMacNodeId(), uid = uePhy->getMacNodeId();
+            const double targetBler = gnbPhy->par("targetBler").doubleValue();
+
+            for (const auto& [ghz, width] : cell.carriers) {
+                // the carrier's key as the cell registered it
+                GHz f(0.0);
+                for (const auto& [key, registered] : gnbPhy->getChannelModels())
+                    if (std::fabs(key.get() - ghz) < 1e-6)
+                        f = key;
+                if (f == GHz(0.0))
+                    throw cRuntimeError("%s has no %g GHz carrier", cell.gnb, ghz);
+                const std::string where = std::string(cell.gnb) + " " + std::to_string(ghz) + " GHz";
+                if (cellInfo->getCarrierNumBands(f) != width)
+                    throw cRuntimeError("%s: cell has %u bands, configured %u", where.c_str(), cellInfo->getCarrierNumBands(f), width);
+                ChannelModelBase *model = gnbPhy->getChannelModel(f);
+                if (model == nullptr || model->getNumBands() != width)
+                    throw cRuntimeError("%s: no channel model of %u bands", where.c_str(), width);
+                const unsigned firstBand = cellInfo->getCellwiseBand(f, 0);
+
+                // the SINR of the UE's report, as PhyEnb::requestFeedback evaluates it: UL, then DL
+                UserControlInfo ci;
+                ci.setSourceId(uid);
+                ci.setDestId(gid);
+                ci.setFrameType(FEEDBACKPKT);
+                ci.setCarrierFrequency(f);
+                ci.setCoord(uePhy->getCoord());
+                ci.setDirection(UL);
+                ci.setTxPower(uePhy->getTxPwr());
+                std::vector<double> sinr[2];
+                sinr[0] = model->getSINR(nullptr, &ci);
+                ci.setTxPower(gnbPhy->getTxPwr());
+                ci.setDirection(DL);
+                sinr[1] = model->getSINR(nullptr, &ci);
+
+                for (int d = 0; d < 2; ++d) {
+                    const Direction dir = d == 0 ? UL : DL;
+                    const char *dirName = d == 0 ? "UL" : "DL";
+                    if (sinr[d].size() != width)
+                        throw cRuntimeError("%s %s: %zu SINR values for %u bands", where.c_str(), dirName, sinr[d].size(), width);
+
+                    std::vector<int> expected;
+                    for (double value : sinr[d])
+                        expected.push_back(cqiOf(binder, targetBler, value));
+
+                    std::cout << where << " " << dirName << ": CQI of the SINR {" << show(expected) << "}" << std::endl;
+                    const LteSummaryFeedback& summary = amc->getFeedback(uid, MACRO, SINGLE_ANTENNA_PORT0, dir, f);
+                    std::vector<int> actual(summary.getCqi(0).begin(), summary.getCqi(0).end());
+                    if (actual != expected)
+                        throw cRuntimeError("%s %s: AMC CQI {%s} (%zu bands) differs from the CQI of the SINR {%s} (%u bands)",
+                                where.c_str(), dirName, show(actual).c_str(), actual.size(), show(expected).c_str(), width);
+
+                    // ROBUST_CQI: the bands at or above the mean CQI (integer division, as in AmcPilotAuto)
+                    int mean = 0;
+                    for (int cqi : expected)
+                        mean += cqi;
+                    mean /= (int)width;
+                    std::set<Band> allowed;
+                    for (unsigned b = 0; b < width; ++b)
+                        if (expected[b] >= mean)
+                            allowed.insert(Band(firstBand + b));
+                    const std::set<Band>& granted = amc->computeTxParams(uid, dir, f).readBands();
+                    if (granted != allowed)
+                        throw cRuntimeError("%s %s: the AMC allows %zu bands, the CQIs allow %zu", where.c_str(), dirName, granted.size(), allowed.size());
+                    if (width == 12 && *allowed.rbegin() >= firstBand + 6)
+                        ++upperBandsAllowed;
+
+                    if (std::set<int>(expected.begin(), expected.end()).size() > 1)
+                        ++distinctCqiVectors;
+                    bandsChecked += width;
+                }
+                ++carriersChecked;
+            }
+        }
+        // the fading must make the bands differ, or the comparison could not tell a band from another
+        if (distinctCqiVectors < 6)
+            throw cRuntimeError("Only %d of 8 CQI vectors vary between bands", distinctCqiVectors);
+        if (upperBandsAllowed < 2)
+            throw cRuntimeError("No upper band of a 12-band carrier is allowed (%d of 4)", upperBandsAllowed);
+        std::cout << "Unequal carrier widths: " << carriersChecked << " carriers, " << bandsChecked
+                  << " band CQIs and the allowed bands match the SINR PASS" << std::endl;
+    }
+};
+Define_Module(CarrierWidthChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = UnequalCarrierWidthNetwork
+sim-time-limit = 0.3s
+*.carrierAggregation.numComponentCarriers = 4
+*.carrierAggregation.componentCarrier[*].numerologyIndex = 0
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.carrierAggregation.componentCarrier[0].numBands = 6
+*.carrierAggregation.componentCarrier[1].carrierFrequency = 2.2GHz
+*.carrierAggregation.componentCarrier[1].numBands = 12
+*.carrierAggregation.componentCarrier[2].carrierFrequency = 2.4GHz
+*.carrierAggregation.componentCarrier[2].numBands = 12
+*.carrierAggregation.componentCarrier[3].carrierFrequency = 2.6GHz
+*.carrierAggregation.componentCarrier[3].numBands = 6
+*.gnb*.cellularNic.numCarriers = 2
+*.gnb1.cellularNic.channelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.gnb1.cellularNic.channelModel[1].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.gnb2.cellularNic.channelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[3]"
+*.gnb2.cellularNic.channelModel[1].componentCarrierModule = "carrierAggregation.componentCarrier[2]"
+*.ue[*].cellularNic.numNrCarriers = 2
+*.ue[0].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.ue[0].cellularNic.nrChannelModel[1].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.ue[1].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[3]"
+*.ue[1].cellularNic.nrChannelModel[1].componentCarrierModule = "carrierAggregation.componentCarrier[2]"
+*.ue[*].servingNodeId = 0
+*.ue[0].nrServingNodeId = 1
+*.ue[1].nrServingNodeId = 2
+**.dynamicCellAssociation = false
+**.enableHandover = false
+**.mobility.constraintAreaMinX = -1000m
+**.mobility.constraintAreaMaxX = 4000m
+**.mobility.constraintAreaMinY = -1000m
+**.mobility.constraintAreaMaxY = 1000m
+**.mobility.constraintAreaMinZ = 0m
+**.mobility.constraintAreaMaxZ = 100m
+**.mobility.initFromDisplayString = false
+*.gnb1.mobility.initialX = 0m
+*.gnb1.mobility.initialY = 0m
+*.gnb1.mobility.initialZ = 25m
+*.gnb2.mobility.initialX = 2000m
+*.gnb2.mobility.initialY = 0m
+*.gnb2.mobility.initialZ = 25m
+*.ue[*].mobility.typename = "StationaryMobility"
+*.ue[0].mobility.initialX = 400m
+*.ue[1].mobility.initialX = 2400m
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 1.5m
+**.ueTxPower = 8dBm
+**.eNodeBTxPower = -10dBm
+**.fading = true
+**.fadingType = "JAKES"
+**.shadowing = false
+**.dynamicLos = false
+**.fixedLos = true
+**.downlinkInterference = false
+**.uplinkInterference = false
+**.vector-recording = false
+**.scalar-recording = false
+cmdenv-express-mode = true
+
+%contains: stdout
+Unequal carrier widths: 4 carriers, 72 band CQIs and the allowed bands match the SINR PASS
