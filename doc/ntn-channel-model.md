@@ -521,6 +521,29 @@ a reception, with no symbol-level overlap, inter-carrier interference or
 timing-advance model. Receptions of background UEs, background-cell
 interference and D2D receptions keep the slot-relative lookups.
 
+
+### Uplink access grants and per-UE resource eligibility
+
+The foreground RAC scheduler applies each UE's usable-band selection to a
+fresh copy of the common carrier/cell band mask. It keeps common exclusions
+intact and actual occupancy shared in the allocator. Thus a UE restricted to
+bands 0..2 cannot prevent another UE from using its own free bands 3..5.
+An exhausted or reserved resource remains unavailable. Becoming free does
+not override a UE's own carrier configuration or usable-band restrictions.
+This fixes an inherited shared LTE/NR scheduler bug; the NTN formulas and
+propagation timing are unchanged.
+
+The interpretation follows per-UE scheduling in
+[TS 38.300 v18.6.0 sections 10.1 and 10.3](https://www.etsi.org/deliver/etsi_ts/138300_138399/138300/18.06.00_60/ts_138300v180600p.pdf)
+and uplink grant handling in
+[TS 38.321 v18.6.0 sections 5.1.4 and 6.2.3](https://www.etsi.org/deliver/etsi_ts/138300_138399/138321/18.06.00_60/ts_138321v180600p.pdf).
+These specifications do not mandate a particular scheduling algorithm or
+immediate service for every requester. The corrected property is isolation
+of user-specific eligibility, not a new latency/fairness guarantee or complete
+PRACH implementation. `RacBandIsolationLte` and `RacBandIsolationNr` exercise
+it independently of propagation calibration. Background UEs remain outside
+the study, and other retransmission-mask paths were not changed.
+
 ## Slot timing, H-ARQ and uplink with flight time
 
 **UE-local slot timing.** Every MAC acts on its own slot ticks. A real UE

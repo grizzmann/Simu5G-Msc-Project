@@ -167,3 +167,17 @@ by fresh reattachment. This guards timer ownership as well as forced intent.
 The carrier-beacon checker counts delivery after the actual attachment time
 plus 100 ms, so nonzero hysteresis/TTT/filtering cannot shift its observation
 window into the wrong serving phase. Its 1-dB/80-ms/k=4 control also passes.
+
+RacBandIsolationLte.test and RacBandIsolationNr.test check foreground RAC
+band eligibility independently for each user, using the real initialized
+scheduler and allocator. Their shared lib/RacBandIsolation.h controls the
+pending requests and valid AMC parameters, then checks 12 examples per RAT:
+disjoint and overlapping profiles in both processing orders, common excluded
+bands, an ineligible first user, identical eligibility, one remaining band,
+all-reserved resources, a null common mask, occupied overlap and CQI-zero
+fallback. The common mask must remain unchanged, all grants must obey the
+recipient's eligibility and common exclusions, and no RB may be allocated
+twice. The two regressions fail on the preserved pre-fix library. This is a
+scheduler contract test, not a complete physical random-access procedure.
+
+    MODE=debug ./runtest RacBandIsolationLte.test RacBandIsolationNr.test

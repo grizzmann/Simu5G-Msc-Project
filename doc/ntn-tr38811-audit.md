@@ -40,6 +40,56 @@ two multi-carrier runs changed only event ingredients, with packet and
 statistics ingredients unchanged. The full 226-row suite was not rerun and
 stored CI baselines were not replaced.
 
+## Foreground RAC band-mask correction (2026-11-01)
+
+The shared LTE/NR foreground RAC loop now copies the caller's common band
+mask for each UE before applying that UE's AMC eligibility. The common
+mask is unchanged, occupancy remains in the shared allocator, and the
+null-mask path owns fresh live storage per iteration. This removes the
+accidental intersection of consecutive users' usable bands while preserving
+common exclusions and genuine resource competition. Only this RAC call site
+was changed; the helper's in-place contract and unrelated retransmission and
+background implementations were not broadened. The bug was reproduced in
+both this branch and local main before this correction.
+
+The [guide](ntn-channel-model.md#uplink-access-grants-and-per-ue-resource-eligibility)
+links the applicable TS 38.300/38.321 clauses. Those standards describe
+per-UE allocation/grant handling, not a mandatory work-conserving algorithm
+or a guarantee that every UE is scheduled immediately.
+
+Debug verification: 21 unit tests and 53 module tests pass, with the same
+`TwoSessionsPerUe` expected failure. `RacBandIsolationLte` and
+`RacBandIsolationNr` each run 12 controlled examples on actual initialized
+schedulers/allocators, covering disjoint/overlapping profiles in both orders,
+common exclusions, no eligible bands for the first user, identical profiles,
+real exhaustion, all-reserved resources, null input, pre-existing occupancy
+and fallback. They check input-mask preservation, per-UE eligibility,
+grant/allocator agreement and no double allocation. Both regressions fail
+against the preserved `621e4c3` library; loader traces confirm the control.
+
+A separate real traffic control uses controlled SINR vectors to produce
+A's bands 0..2 and B's 3..5. Both requests are pending at 52 ms: A and B now
+each get two RBs there, whereas B previously waited until 74 ms. The input
+common mask remains intact. A 600-km NTN variant, using colocated stationary
+UEs to obtain simultaneous requests, measures 2.001379568-ms service-link
+flight time. Both receive grants at 54 ms; B formerly waited until 76 ms.
+At 0.3 s the fixed run delivers 18000 bytes per receiver, versus
+18000/16000 before. These are MAC/traffic controls with controlled channel
+inputs, not channel calibration or universal access-delay expectations.
+
+All 226 fingerprint rows were attempted: 225 complete, 212 equal the
+preserved `621e4c3` results and 13 differ in scenarios with uplink access.
+Twelve completed rows match the stored CSV and 213 differ. Both NTN example
+rows and original/NTN-terrestrial UMa/RMa pairs remain unchanged. The existing
+`FileTransfer-D2D` H-ARQ error remains at 5.143 s; no new runtime failures were
+introduced in this sweep. No expected fingerprint values were updated.
+
+Raw evidence is in `/private/tmp/simu5g-rac-fix-rhs_l9lm/`: `module.log`,
+`unit.log`, `nr-baseline-control.log`, `lte-baseline-control.log`,
+`traffic/results.json`, `ntn-traffic/results.json` and
+`fingerprint-comparison.json`. Release mode, background UEs, every scheduler
+variant and unrelated audit findings are outside this verification.
+
 ## Shared handover correction (2026-11-01)
 
 The inherited signal-divisor hysteresis and mixed serving/candidate records

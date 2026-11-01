@@ -1,0 +1,58 @@
+%description:
+The NR scheduler must apply each UE's eligibility to a fresh common mask.
+Twelve real-allocator cases cover disjoint and overlapping eligibility in
+both orders, common reservations, an ineligible first UE, identical masks,
+true resource exhaustion, an all-reserved carrier, a null input mask,
+pre-existing occupancy and CQI-zero fallback. No background UEs are enabled.
+Inputs are controlled after real RRC/AMC initialization; actual random-access
+traffic and its retry delay are checked separately in a runtime control.
+
+%file: RacBandIsolationNr.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+import simu5g.stack.mac.NrMacGnb;
+import simu5g.stack.mac.scheduler.NrSchedulerGnbUl;
+simple IsolationNrScheduler extends NrSchedulerGnbUl {
+    parameters:
+        string rat = "NR";
+        @class(IsolationNrScheduler);
+}
+module IsolationNrMac extends NrMacGnb {
+    parameters:
+        ulSchedulerType @enum(LteSchedulerEnbUl,NrSchedulerGnbUl,IsolationNrScheduler) = default("IsolationNrScheduler");
+}
+simple IsolationNrChecker {
+    parameters:
+        string schedulerModule = "^.gnb.cellularNic.mac.schedulerUl";
+        @class(IsolationNrChecker);
+}
+network RacBandIsolationNrNetwork extends NrSessionTestNetwork {
+    parameters:
+        numUe = 2;
+    submodules:
+        checker: IsolationNrChecker;
+}
+
+%file: RacBandIsolationNr.cc
+#include "RacBandIsolation.h"
+#include "simu5g/stack/mac/scheduler/NrSchedulerGnbUl.h"
+namespace RacBandIsolationNr {
+class IsolationNrScheduler : public simu5g::moduletest::rac::Scheduler<simu5g::NrSchedulerGnbUl> {};
+Define_Module(IsolationNrScheduler);
+class IsolationNrChecker : public simu5g::moduletest::rac::Checker {};
+Define_Module(IsolationNrChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = RacBandIsolationNrNetwork
+sim-time-limit = 0.031s
+*.gnb.cellularNic.mac.typename = "IsolationNrMac"
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+**.numBands = 6
+**.fading = false
+**.shadowing = false
+include ../../lib/defaults.ini
+
+%contains: stdout
+RAC band isolation NR: 12 cases PASS
