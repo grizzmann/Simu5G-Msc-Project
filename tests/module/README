@@ -133,6 +133,32 @@ select, in the carrier's cell-wide band range. Against the previous code the
 the second cell kept 12, six of them read past its SINR vector. It checks the
 CQI/AMC bookkeeping only, not scheduling or throughput.
 
+NtnCoverage.test covers the coverage cutoffs of a ground and a satellite gNodeB:
+
+    MODE=debug ./runtest NtnCoverage.test NtnCoverageMismatch.test
+
+A ground gNodeB with terrestrialMaxDistance = 1000 m on 2 GHz and a platform at
+600 km with maxSatelliteSlantDistance = 600.52 km on 5 GHz each serve a UE
+that starts outside and moves in and a UE that starts inside and moves out
+(dynamicCellAssociation, enableHandover, CBR in both directions). Closed-form
+crossing times of the two footprints (sphere of radius 6371 km, not the model's
+geometry) bound the attachment of the entering UE from below and the
+detachment of the leaving one, each within 150 ms; data flow in either direction
+only while attached, and the UE's PHY sends no feedback while it has no serving
+cell. The entering UE must start unattached. Before the initial cell scan skipped
+out-of-coverage cells, the entering ground UE started attached to a cell it
+received at about -937 dBm and left it 25 ms later (the satellite UEs were not
+run on that library). The uplink and feedback checks cover the modules that take
+the configured cell from the Binder before the scan (the stack's attachment
+ledger, the feedback generator): with the scan alone, the first uplink packet of
+a UE that started out of coverage stopped the run, and the generator went on
+sensing and sending for the cell the UE had not joined. NtnCoverageMismatch gives the UE and the gNodeB
+different terrestrialMaxDistance and requires the run to stop with the
+inconsistency. The satellite part uses the slant-range cutoff only (the
+minimum elevation is checked by the NtnCoverage unit test), and a platform whose
+channel model is not an NtnChannelModel is not exercised. The UE speeds (800 m/s,
+20 km/s) are artificial to keep the test short.
+
 MultiCarrierBeacons.test covers carrier-specific handover beacons:
 
     MODE=debug ./runtest MultiCarrierBeacons.test

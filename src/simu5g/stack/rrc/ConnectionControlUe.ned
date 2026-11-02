@@ -22,6 +22,13 @@ simple ConnectionControlUe like IConnectionControl
         @display("i=block/control");
         @class(ConnectionControlUe);
 
+        // Whether the UE attaches at initialization to the base station of its
+        // technology and carrier with the strongest signal, rather than to the
+        // configured serving node. A base station whose coverage does not contain
+        // the UE (a channel model with a coverage limit, see NtnChannelModel) is not
+        // a candidate; if there are only such base stations the UE starts unattached
+        // and attaches by a beacon when it enters a coverage. Without enableHandover
+        // beacons are ignored, so such a UE stays unattached for the whole run.
         bool dynamicCellAssociation = default(false);
 
         // Allows handovers in the UE

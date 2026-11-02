@@ -200,6 +200,13 @@ class ChannelModelBase : public cSimpleModule
     // emission histories before the first delayed transmission is evaluated.
     virtual bool mayAddPropagationDelay() const { return false; }
 
+    // Whether the link described by lteInfo lies within the coverage of its base
+    // station, for a model that cuts the links beyond a configured limit (see
+    // NtnChannelModel). Such a link has no usable signal at all, so a UE does not
+    // select that base station. It has no side effect on the channel state. The
+    // default is no limit.
+    virtual bool isInCoverage(UserControlInfo *lteInfo) { return true; }
+
     /*
      * Compute the error probability of the transmitted packet according to CQI used, TX mode, and the received power
      * After that, it generates a random number to check if this packet will be corrupted or not

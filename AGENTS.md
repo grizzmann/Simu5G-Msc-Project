@@ -163,6 +163,27 @@ itself authorize fixing every issue described in the documentation.
 - Initial cell selection directly scans Binder candidates; received beacons
   and ongoing handover measurements are additionally limited by channel-control
   neighbor range. Do not conflate these paths.
+- Cell coverage is the optional hard cutoffs of `NtnChannelModel`:
+  `terrestrialMaxDistance` (ground, 3D distance), `maxSatelliteSlantDistance`
+  and `minElevationAngle` (platform). All are step cutoffs to 999 dB in both
+  directions, off by default except the 10-degree elevation, with no radius
+  parameter in metres; the platform footprint is the tighter of its two limits
+  (`Tr38811PathLossModel::isCovered`, one predicate for attenuation and scan).
+  The initial `dynamicCellAssociation` scan skips cells for which
+  `ChannelModelBase::isInCoverage` is false, and a UE out of all of them starts
+  `NODEID_NONE` (attaches later only through beacons, so with
+  `enableHandover`). Everything that took the configured cell from the Binder at
+  an earlier init stage must be told: `ConnectionControlUe` sets the
+  `BearerManagement` ledger and the feedback generator to the detached state, as
+  a detachment does (without it, the first uplink packet stopped the run and the
+  generator kept sending). A UE with an RNI stats collector cannot attach from
+  nowhere (`Binder::moveUeCollector`, also on HEAD), and a dual-connectivity UE
+  whose NR leg is the `Ip2Nic` anchor is not covered. UE and base station must agree on all three values, the
+  ground one included (checked on first evaluation). A base station without
+  `NtnChannelModel` has nothing to agree with. Do not describe the 1.3.0
+  defaults (5 km, 600.52 km) as present, and do not call a cutoff a beam or
+  antenna pattern. The scan's declaration-order/NaN dependence is separate and
+  still open.
 - Base stations send one handover beacon per configured carrier at each
   beacon interval. UEs retain the same-technology and primary-carrier filters;
   a UE configured for only one frequency can therefore measure either a
@@ -357,3 +378,30 @@ itself authorize fixing every issue described in the documentation.
   `FileTransfer-D2D` H-ARQ error still occurs at 5.143 s; there are no new
   runtime failures. Expected CSVs are unchanged. Background UE and unrelated
   retransmission-mask paths were not expanded or validated by this fix.
+
+- After the cell-coverage cutoff change (**2026-11-02**, debug), 22 unit tests
+  (including `NtnCoverage`, 145 closed-form boundary checks) and 55 module tests
+  pass, plus the existing `TwoSessionsPerUe` expected failure. `NtnCoverage`
+  (ground and satellite UEs entering and leaving, attach/detach compared with
+  closed-form crossing times, CBR in both directions only while attached, no
+  feedback while detached) and
+  `NtnCoverageMismatch` fail against a HEAD (`35bd971`) control built in a
+  scratch copy and loaded by path: the ground entering UE shows cell, none, cell
+  instead of none, cell, and the mismatch run completes instead of stopping. All
+  226 fingerprint rows give the same results as that control (225 identical
+  completed rows; `FileTransfer-D2D` stops identically with its existing H-ARQ
+  error at 5.143 s); 12 completed rows match stored values and 213 differ as
+  before, and expected CSVs are unchanged (a count of matching rows over the
+  CSVs is 13 because the aborted row keeps its stored value). A review of the
+  change found that a UE detached at initialization left the ledger and feedback
+  generator at the configured cell (uplink stop, 220 generator events); fixed and
+  checked by equivalence with a UE configured without a serving node (identical
+  four-ingredient fingerprints, 12 s, CBR-UL/DL and both declaration orders, and
+  four dual-connectivity configurations). `SatelliteLink`, `LeoPass` and
+  `CarrierGroups` are bit-identical to HEAD over their full length. The final
+  tree was rerun: 22 unit, 55 module, 226 fingerprint rows equal to the HEAD
+  control. Fingerprints recorded before the
+  handover and RAC commits differ in 33 rows and are not a valid control for
+  this tree; use a control built at the current HEAD. The satellite
+  end-to-end case exercises the slant-range cutoff only; background UEs were
+  not examined. This is not calibrated coverage or capacity.

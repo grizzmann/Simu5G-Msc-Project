@@ -115,6 +115,8 @@ class NtnChannelModel : public StochasticChannelModel
     // NTN platforms, and UEs, whose configuration has been checked
     std::set<MacNodeId> checkedPlatforms_;
     std::set<MacNodeId> checkedUes_;
+    // terrestrial base stations whose coverage limit has been compared with this model's
+    std::set<MacNodeId> checkedCells_;
 
   public:
     ~NtnChannelModel() override;
@@ -126,6 +128,18 @@ class NtnChannelModel : public StochasticChannelModel
      * StochasticChannelModel's for any other.
      */
     double getAttenuation(const RadioLink& link) override;
+
+    /*
+     * Whether the link lies within the coverage of its base station: for an NTN
+     * platform, seen at or above minElevationAngle and within
+     * maxSatelliteSlantDistance (Tr38811PathLossModel::isCovered()); for any
+     * other base station, within terrestrialMaxDistance. These are the links
+     * getAttenuation() gives ATT_OUT_OF_COVERAGE. Without side effects on the
+     * channel state; the first call for a terrestrial base station also checks
+     * that it has the same terrestrialMaxDistance (checkTerrestrialCoverage()).
+     */
+    bool isInCoverage(UserControlInfo *lteInfo) override;
+
     void configureAntennaGains(RadioLink& link) override;
     simtime_t getPropagationDelay(const RadioLink& link) override;
     bool mayAddPropagationDelay() const override;
@@ -203,6 +217,23 @@ class NtnChannelModel : public StochasticChannelModel
     bool computeNtnLos(const LinkKey& key, const inet::Coord& ueCoord, double elevation);
     NtnChannelModel *platformChannelModel(MacNodeId bsId);
     void checkLinkParameters(const LinkKey& key, NtnChannelModel *ue, NtnChannelModel *platform);
+
+    /*
+     * Whether the link is within the coverage of its base station; see
+     * isInCoverage().
+     */
+    bool isLinkCovered(const RadioLink& link);
+
+    /*
+     * The coverage radius of a terrestrial cell belongs to the cell: both
+     * directions of a link, and the UE's cell scan, must use the same
+     * terrestrialMaxDistance, or the uplink would reach where the downlink does
+     * not. The first time this model evaluates a link of a base station, which
+     * has an NtnChannelModel on this carrier, its terrestrialMaxDistance must
+     * equal this model's (throws otherwise). A base station with another channel
+     * model has no limit to compare with.
+     */
+    void checkTerrestrialCoverage(const RadioLink& link);
 
     /*
      * The TR 38.811 attenuation of an NTN link.

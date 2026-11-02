@@ -1,0 +1,163 @@
+%description:
+
+Coverage footprint of an NTN platform: Tr38811PathLossModel::isCovered(), which
+NtnChannelModel applies to every link of a platform (a link out of coverage
+gets 999 dB and is not selected by a UE's initial cell scan).
+
+A link is covered if the platform is seen at or above the minimum elevation
+and, when a maximum slant range is configured, no farther than that. The
+footprint on the ground is the set of terminal positions that satisfy both, so
+the tighter limit defines its radius. The reference radii below do not use the
+model: they are the closed forms of a terminal on the surface of a sphere of
+radius R = 6371 km and a platform h0 higher.
+
+- spherical geometry, slant range limit S: the central angle follows from the
+  law of cosines, cos(gamma) = ((R + h0)^2 + R^2 - S^2) / (2 R (R + h0)), and
+  the radius is the arc R gamma;
+- spherical geometry, minimum elevation e: gamma = acos(R cos(e) / (R + h0)) - e;
+- flat geometry: the slant range is the playground distance, sqrt(d^2 + h0^2),
+  and the elevation is atan(h0 / d), so d = sqrt(S^2 - h0^2) and
+  d = h0 / tan(e);
+- flat elevation with spherical range: the elevation is the flat one, and the
+  slant range is eq. 6.6-3 of TR 38.811 at that elevation, which the radius of
+  a slant range limit is bisected from.
+
+Each radius is checked just inside (covered) and just outside (not covered).
+The radii the documentation quotes for a platform at 600 km (23.9 km, 26.1 km
+and 25.0 km for a slant range limit of 600.52 km) are checked too, as are the
+default of the NED (the 10 degree minimum elevation, no slant range limit),
+the combination of both limits, and the negative value that disables the slant
+range limit.
+
+%includes:
+#include "PathLossTestUtil.h"
+#include "simu5g/stack/phy/channelmodel/Tr38811PathLossModel.h"
+
+%global:
+using namespace simu5g;
+using namespace simu5g::unittest;
+
+typedef Tr38811PathLossModel M;
+
+static const double R = 6371000.0;
+static const double DEG = M_PI / 180.0;
+
+// TR 38.811 eq. 6.6-3, for the reference radius of the flat-elevation geometry
+static double slantOfElevation(double elevationDeg, double h0)
+{
+    const double s = std::sin(elevationDeg * DEG);
+    return std::sqrt(R * R * s * s + h0 * h0 + 2 * h0 * R) - R * s;
+}
+
+// ground radius of a footprint limited by a slant range S, per geometry
+static double radiusOfSlant(M::Geometry geometry, double S, double h0)
+{
+    if (geometry == M::SPHERICAL) {
+        const double c = ((R + h0) * (R + h0) + R * R - S * S) / (2 * R * (R + h0));
+        return R * std::acos(c);
+    }
+    if (geometry == M::FLAT)
+        return std::sqrt(S * S - h0 * h0);
+    // flat elevation, spherical range: the slant range grows with the distance
+    double lo = 0, hi = 50 * h0;
+    for (int i = 0; i < 200; i++) {
+        const double mid = 0.5 * (lo + hi);
+        (slantOfElevation(std::atan2(h0, mid) / DEG, h0) <= S ? lo : hi) = mid;
+    }
+    return lo;
+}
+
+// ground radius of a footprint limited by a minimum elevation, per geometry
+static double radiusOfElevation(M::Geometry geometry, double elevationDeg, double h0)
+{
+    if (geometry == M::SPHERICAL)
+        return R * (std::acos(R * std::cos(elevationDeg * DEG) / (R + h0)) - elevationDeg * DEG);
+    return h0 / std::tan(elevationDeg * DEG); // the elevation of both flat geometries
+}
+
+static const char *geometryName(M::Geometry g)
+{
+    return g == M::SPHERICAL ? "spherical" : g == M::FLAT ? "flat" : "flatElevationSphericalRange";
+}
+
+%activity:
+CaseRecorder probe(this, 1e-6);
+const double h0s[] = { 20e3, 600e3, 1200e3 }; // HAPS, LEO at 600 km, LEO at 1200 km
+
+auto covered = [&](const M& m, double distance, double h0, double minElevation, double maxSlant) {
+    return M::isCovered(m.computeGeometry(distance, h0), minElevation, maxSlant) ? 1.0 : 0.0;
+};
+
+for (M::Geometry geometry : { M::SPHERICAL, M::FLAT, M::FLAT_ELEVATION_SPHERICAL_RANGE }) {
+    M m;
+    M::Config config;
+    config.geometry = geometry;
+    m.configure(config);
+
+    for (double h0 : h0s) {
+        const std::string where = std::string(geometryName(geometry)) + " h0=" + std::to_string(static_cast<int>(h0 / 1e3)) + "km ";
+
+        // a slant range limit, the 10 degree minimum elevation not binding
+        for (double S : { 1.001 * h0 + 1000, 600.52e3 + 0.5 * h0, 2.5 * h0 + 3000e3 }) {
+            const double radius = radiusOfSlant(geometry, S, h0);
+            // the limit must be tighter than the elevation limit for this check
+            if (radius >= radiusOfElevation(geometry, 10.0, h0))
+                continue;
+            probe.expectValue(where + "slant limit " + std::to_string(static_cast<int>(S)) + " m covers just inside",
+                    covered(m, radius * (1 - 1e-6), h0, 10.0, S), 1.0);
+            probe.expectValue(where + "slant limit " + std::to_string(static_cast<int>(S)) + " m excludes just outside",
+                    covered(m, radius * (1 + 1e-6), h0, 10.0, S), 0.0);
+        }
+
+        // a minimum elevation, no slant range limit
+        for (double e : { 10.0, 30.0, 60.0, 85.0 }) {
+            const double radius = radiusOfElevation(geometry, e, h0);
+            probe.expectValue(where + "elevation " + std::to_string(static_cast<int>(e)) + " covers just inside",
+                    covered(m, radius * (1 - 1e-6), h0, e, -1), 1.0);
+            probe.expectValue(where + "elevation " + std::to_string(static_cast<int>(e)) + " excludes just outside",
+                    covered(m, radius * (1 + 1e-6), h0, e, -1), 0.0);
+        }
+
+        // both limits: the tighter one is the footprint
+        {
+            const double slantRadius = radiusOfSlant(geometry, 1.5 * h0 + 100e3, h0);
+            const double elevationRadius = radiusOfElevation(geometry, 20.0, h0);
+            const double tighter = std::min(slantRadius, elevationRadius);
+            probe.expectValue(where + "both limits cover just inside the tighter",
+                    covered(m, tighter * (1 - 1e-6), h0, 20.0, 1.5 * h0 + 100e3), 1.0);
+            probe.expectValue(where + "both limits exclude just outside the tighter",
+                    covered(m, tighter * (1 + 1e-6), h0, 20.0, 1.5 * h0 + 100e3), 0.0);
+        }
+
+        // a negative slant range limit disables it; the platform at the zenith is covered
+        probe.expectValue(where + "zenith is covered", covered(m, 0.0, h0, 10.0, -1), 1.0);
+        probe.expectValue(where + "negative slant range limit does not exclude a link at the 10 degree elevation",
+                covered(m, radiusOfElevation(geometry, 10.0, h0) * (1 - 1e-6), h0, 10.0, -1), 1.0);
+    }
+}
+
+// the radii the documentation quotes: a slant range limit of 600.52 km for a platform at
+// 600 km altitude
+probe.expectValue("documented footprint, spherical, 23.9 km",
+        std::round(radiusOfSlant(M::SPHERICAL, 600.52e3, 600e3) / 100.0) / 10.0, 23.9);
+probe.expectValue("documented footprint, flatElevationSphericalRange, 26.1 km",
+        std::round(radiusOfSlant(M::FLAT_ELEVATION_SPHERICAL_RANGE, 600.52e3, 600e3) / 100.0) / 10.0, 26.1);
+probe.expectValue("documented footprint, flat, 25.0 km",
+        std::round(radiusOfSlant(M::FLAT, 600.52e3, 600e3) / 100.0) / 10.0, 25.0);
+{
+    M m;
+    M::Config config;
+    m.configure(config); // spherical
+    probe.expectValue("a terminal 20 km from the sub-platform point is in the 600.52 km footprint",
+            covered(m, 20e3, 600e3, 10.0, 600.52e3), 1.0);
+    probe.expectValue("a terminal 30 km from the sub-platform point is outside it",
+            covered(m, 30e3, 600e3, 10.0, 600.52e3), 0.0);
+}
+
+probe.summary();
+
+%contains: stdout
+modelchecks=145 modelfailures=0
+
+%not-contains: stdout
+FAILED

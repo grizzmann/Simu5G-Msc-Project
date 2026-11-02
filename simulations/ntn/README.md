@@ -55,7 +55,10 @@ slot timing are enabled.
   With spherical geometry this corresponds to the circular orbital speed
   **7561.733137 m/s at 600 km** on a nonrotating Earth. Its initial x position
   is adjusted to cross x=0 at 10 s.
-- Terrestrial coverage is cut off at 1500 m. X2 connectivity and handover are
+- Terrestrial coverage is cut off at 1500 m (`terrestrialMaxDistance`, the
+  radius of the ground cell, equal in the gNB's and the UEs' channel models). A
+  satellite footprint is set with `maxSatelliteSlantDistance` and
+  `minElevationAngle`, see doc/ntn-channel-model.md. X2 connectivity and handover are
   configured. The number and timing of handovers depend on the chosen fading
   mode and realization; old handover counts are not acceptance criteria.
 

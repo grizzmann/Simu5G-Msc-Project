@@ -285,12 +285,12 @@ With `scintillationLoss = true`:
 | `losElevationDecorrelation` | 10 degrees | Elevation change since the last LOS draw that triggers a redraw. |
 | `antennaGainSatellite` | 25 dBi | Constant gain read from the physical platform. |
 | `antennaGainUeSatellite` | 5 dBi | Constant gain read from the physical UE. |
-| `minElevationAngle` | 10 degrees | Links below this elevation return 999 dB attenuation. |
-| `maxSatelliteSlantDistance` | -1 m | Optional range cutoff; negative disables it. |
+| `minElevationAngle` | 10 degrees | Links to a platform seen below this elevation are out of coverage (999 dB); see [Coverage of the cells](#coverage-of-the-cells). |
+| `maxSatelliteSlantDistance` | -1 m | Optional platform slant-range cutoff; negative disables it. Must agree between UE and platform. |
 | `satelliteDoppler` | false | Opt in to the paper's radial-speed Jakes spread; default assumes compensated satellite shift. |
 | `motionSource` | `mobility` | UE motion behind Jakes phase and shadowing decorrelation (shared with terrestrial models); `positionHistory` reproduces earlier results. Must agree between UE and base station. |
 | `ntnPropagationDelay` | true | Add selected NTN slant-range/c flight time to unicast, feedback and broadcasts. |
-| `terrestrialMaxDistance` | -1 m | Optional terrestrial 3D cutoff; negative disables it. |
+| `terrestrialMaxDistance` | -1 m | Optional terrestrial 3D cutoff, the coverage radius of a ground cell; negative disables it. Must agree between UE and gNB (checked). |
 
 Infrastructure and MAC settings that matter on delayed links (see below):
 
@@ -306,6 +306,89 @@ Inherited settings include `shadowing=true`, `correlationDistance=50m`,
 noise figures, cable loss and interference controls. Consult the NED declaration
 for the exact inherited parameter spellings. None of those generic defaults
 constitutes NTN delay-spread or fading calibration.
+
+## Coverage of the cells
+
+Neither kind of cell has a radius parameter of its own. A cell's coverage is
+what these optional hard cutoffs leave, on top of the link budget; a link
+beyond a cutoff has no signal at all (attenuation `ATT_OUT_OF_COVERAGE`,
+999 dB) in every direction and for every frame, beacons included:
+
+| Cell | Cutoff | Default | Footprint |
+|---|---|---|---|
+| Ground gNodeB (`z` at or below `satelliteAltitudeThreshold`) | `terrestrialMaxDistance` | off | 3D distance to the gNodeB, a disc of about that radius |
+| Satellite gNodeB | `minElevationAngle` | 10 degrees | terminal positions from which the platform is seen at or above it |
+| Satellite gNodeB | `maxSatelliteSlantDistance` | off | terminal positions within that slant range |
+
+The footprint of a platform is the intersection of its two cutoffs, so the
+tighter one defines its radius. For a platform at 600 km with a slant range
+limit of 600.52 km, the radius on the ground is 23.9 km with
+`ntnGeometry="spherical"` (arc length to the sub-platform point), 26.1 km with
+`flatElevationSphericalRange` and 25.0 km with `flat`; the 10 degree minimum
+elevation alone would allow 1761 km (spherical), so the slant range limit is
+what makes the footprint a spot beam. These figures are closed forms checked by
+the `NtnCoverage` unit test. The 1.3.0 hybrid model had the same two limits
+enabled by default (5 km, 600.52 km); here they are off, to keep existing
+results, and the comment there ("approximately 9.5° minimum elevation angle") did
+not match the number: 600.52 km at 600 km altitude is an elevation of 87.5 degrees
+(a 9.5-degree elevation would be a slant range of about 1967 km).
+
+A cell's coverage is a property of the cell, shared by both ends of a link:
+
+- `maxSatelliteSlantDistance` and `minElevationAngle` must be equal in the UE's
+  and the platform's channel model, and `terrestrialMaxDistance` in the UE's and the
+  gNodeB's. The first time a UE's model evaluates a link it checks this and
+  stops the run with `inconsistent 'terrestrialMaxDistance'` (or the NTN
+  parameter's name) otherwise, because with different values the uplink would
+  reach farther or less far than the downlink. A gNodeB whose channel model is not an
+  `NtnChannelModel` has no limit to compare with, and the limit then applies
+  to the UE's downlink only: use `NtnChannelModel` on both ends.
+- The initial cell scan of a UE with `dynamicCellAssociation=true` skips the
+  cells it is out of the coverage of. If it is out of the coverage of all the
+  cells of its technology and carrier, it starts unattached, as if configured
+  with no serving node, instead of joining a cell it cannot hear (before, it
+  joined one of them at a received power near -937 dBm, and the first beacon
+  measurement detached it again within about one beacon interval); if no cell
+  supports its carrier at all, it keeps the configured serving cell as before.
+  Beacons are ignored with `enableHandover=false`, so such a UE then stays
+  unattached for the whole run. The UE is then in the same state as one
+  configured without a serving node: the stack's attachment ledger (which drops
+  its uplink packets) and its feedback generator (which sends nothing) are told,
+  as the start of a detachment does. A run with 10 moving UEs, X2, handover and
+  traffic in both directions is bit-identical in all four fingerprint
+  ingredients whether the UEs that start out of coverage are detached by the scan or configured
+  without a serving node.
+- A UE attaches later, or reattaches, through the beacon of a cell it is in
+  the coverage of (`enableHandover=true`: the beacon of an out-of-coverage cell is below
+  `minRssi` and never eligible). A UE that leaves the coverage of its cell
+  detaches through the same measurement path once its serving signal is below
+  `minRssi`. The delay is the beacon interval plus the configured handover
+  attachment or detachment time (about 40 ms in the regression test).
+- Without `dynamicCellAssociation` the configured serving cell is kept
+  whatever the coverage.
+
+The `NtnCoverage` module test covers a ground gNodeB and a satellite gNodeB
+with a UE entering and a UE leaving each footprint, with data in both directions
+and the feedback of the UE, comparing the instants of attachment and detachment
+with the closed-form crossing times, and `NtnCoverageMismatch` the equality check. This establishes the cutoff, scan,
+attachment and detachment behavior, not calibrated coverage or capacity: a cutoff
+is a step, not an antenna pattern or beam, and inside it the link budget decides.
+
+Limits that are not new but become reachable with a cutoff:
+
+- A UE with a stats collector (`hasRniSupport`, the RNIS/MEC examples) cannot
+  attach from nowhere or detach: `Binder::moveUeCollector()` does not accept
+  `NODEID_NONE`. This stops the run (an assertion), with or without this change
+  and for a UE that leaves coverage as well as for one configured unattached.
+- A dual-connectivity UE whose NR leg starts out of coverage is detached like
+  any other leg (checked on the DualConnectivity example, equal to the same leg
+  configured without a serving node), but `Ip2Nic` chose its anchor stack from
+  the configured cells before the scan; a UE whose NR leg is the anchor is not
+  covered.
+- With dynamic association to a cell other than the configured one, the
+  attachment ledger and the feedback generator are not updated either
+  (`BearerManagement::initialize()` notes that it is too early to see the result);
+  only the detached start is.
 
 ## Radio range and propagation delay
 

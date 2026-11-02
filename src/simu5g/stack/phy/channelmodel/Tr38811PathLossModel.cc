@@ -130,6 +130,11 @@ double Tr38811PathLossModel::lookup(const double (&table)[9], double elevation) 
     return table[index];
 }
 
+bool Tr38811PathLossModel::isCovered(const LinkGeometry& geometry, double minElevation, double maxSlantRange)
+{
+    return !(geometry.elevation < minElevation) && !(maxSlantRange >= 0 && geometry.slantRange > maxSlantRange);
+}
+
 Tr38811PathLossModel::LinkGeometry Tr38811PathLossModel::computeGeometry(double horizontalDistance, double heightDifference) const
 {
     LinkGeometry geometry;

@@ -86,7 +86,12 @@ class PhyUe : public PhyBase
 
     virtual double computeReceivedBeaconPacketRssi(LteAirFrame *frame, UserControlInfo *lteInfo);
 
-    virtual void findCandidateEnb(MacNodeId& outCandidateMasterId, double& outCandidateMasterRssi);
+    // The base station of the UE's technology and carrier with the strongest signal
+    // among those whose coverage contains the UE (ChannelModelBase::isInCoverage());
+    // NODEID_NONE if there is none. If outAllOutOfCoverage is given, it tells that there
+    // are such base stations but the UE is out of the coverage of all of them, as
+    // opposed to there being none to measure.
+    virtual void findCandidateEnb(MacNodeId& outCandidateMasterId, double& outCandidateMasterRssi, bool *outAllOutOfCoverage = nullptr);
 
     // called on handover
     virtual void changeServingNode(MacNodeId masterId);

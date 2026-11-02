@@ -1,0 +1,346 @@
+%description:
+Coverage of a ground gNodeB (terrestrialMaxDistance) and of a satellite gNodeB
+(maxSatelliteSlantDistance), end to end. The ground gNodeB serves 2 GHz, a
+platform at 600 km serves 5 GHz, so each UE group sees one cell. The UEs use
+dynamicCellAssociation and enableHandover; the satellite UEs move at an
+artificial 20 km/s to keep the test short. Every UE receives a downlink CBR
+stream from the server and sends an uplink one to it.
+
+- UE 0 starts 1500 m from the ground gNodeB, beyond its 1000 m limit, and moves
+  in: it must start unattached (an out-of-coverage cell is not a candidate of
+  the initial cell scan), attach after crossing the limit, and neither receive
+  nor send anything useful before that.
+- UE 1 starts 500 m away, inside, and moves out: it starts attached and detaches
+  after crossing the limit.
+- UE 2 starts 40 km from the point below the satellite, outside the footprint
+  that a slant range limit of 600.52 km gives, and moves in; UE 3 starts inside and
+  moves out. They behave as UE 0 and UE 1.
+
+The crossing instants are computed here, from the closed forms of a terminal on
+a sphere of radius 6371 km, not from the model. An attachment may not precede
+the crossing of a UE entering, and a detachment must follow the crossing of a UE
+leaving, within the time that the beacon interval and the handover latencies
+need. Data flow in both directions only while the UE is attached.
+
+A UE that starts unattached must be in the same state as one configured without
+a serving node, in every module that took the configured cell from the Binder at
+an earlier init stage. Two checks cover that: the uplink traffic (before the stack's
+attachment ledger was updated, the first uplink packet of a UE that started out of
+coverage stopped the run with "UE has no base station to ask") and the feedback of the
+UE's PHY, which must not send any while no cell serves it (the UE's feedback
+generator went on sensing and sending for the cell it had not joined).
+
+Before the initial scan skipped out-of-coverage cells, a UE outside every cell
+joined one of them at about -937 dBm; the library before the change showed the
+entering ground UE as cell, none (25 ms later, at the first beacon measurement),
+cell instead of none, cell.
+
+%file: NtnCoverage.ned
+import inet.networklayer.configurator.ipv4.Ipv4NetworkConfigurator;
+import inet.node.ethernet.Eth10G;
+import inet.node.inet.Router;
+import inet.node.inet.StandardHost;
+import simu5g.common.binder.Binder;
+import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
+import simu5g.nodes.NrUe;
+import simu5g.nodes.Upf;
+import simu5g.nodes.gNodeB;
+import simu5g.world.radio.LteChannelControl;
+import simu5g.stack.phy.PhyUe;
+
+simple CoverageUePhy extends PhyUe { @class(CoverageUePhy); }
+simple CoverageChecker { @class(CoverageChecker); }
+network NtnCoverageNetwork
+{
+    parameters:
+        **.cellularNic.hasSdap = default(true);
+    submodules:
+        channelControl: LteChannelControl;
+        configurator: Ipv4NetworkConfigurator;
+        binder: Binder;
+        coreControl: CoreControl;
+        bearerConfigurator: BearerConfigurator;
+        carrierAggregation: CarrierAggregation;
+        server: StandardHost;
+        router: Router;
+        upf: Upf;
+        gnb1: gNodeB;
+        gnb2: gNodeB;
+        ue[4]: NrUe;
+        checker: CoverageChecker;
+    connections:
+        server.pppg++ <--> Eth10G <--> router.pppg++;
+        router.pppg++ <--> Eth10G <--> upf.dnPppg;
+        upf.pppg++ <--> Eth10G <--> gnb1.ppp;
+        upf.pppg++ <--> Eth10G <--> gnb2.ppp;
+}
+
+%file: NtnCoverage.cc
+#include <cmath>
+#include <iostream>
+#include <vector>
+#include "simu5g/stack/phy/PhyUe.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+using namespace inet;
+
+namespace NtnCoverage {
+static void require(bool condition, const char *message)
+{
+    if (!condition)
+        throw cRuntimeError("NtnCoverage: %s", message);
+}
+
+class CoverageUePhy : public PhyUe
+{
+  public:
+    std::vector<int> cells;
+    std::vector<double> cellTimes;
+
+    // the times at which this UE sent feedback while it had no serving cell
+    std::vector<double> feedbackWhileDetached;
+    int feedbackWhileAttached = 0;
+
+    void changeServingNode(MacNodeId cell) override
+    {
+        PhyUe::changeServingNode(cell);
+        // NODEID_NONE is a state of its own: detachment and attachment must be seen
+        if (cells.empty() || cells.back() != num(cell)) {
+            cells.push_back(num(cell));
+            cellTimes.push_back(simTime().dbl());
+        }
+    }
+
+    void sendFeedback(LteFeedbackDoubleVector fbDl, LteFeedbackDoubleVector fbUl, FeedbackRequest req) override
+    {
+        if (!cells.empty() && cells.back() == 0)
+            feedbackWhileDetached.push_back(simTime().dbl());
+        else
+            ++feedbackWhileAttached;
+        PhyUe::sendFeedback(fbDl, fbUl, req);
+    }
+};
+Define_Module(CoverageUePhy);
+
+class CoverageChecker : public cSimpleModule, public cListener
+{
+    std::vector<double> received[4];  // downlink packets received by UE i
+    std::vector<double> uplink[4];    // uplink packets of UE i received by the server
+
+  protected:
+    void finish(cComponent *, simsignal_t) override {}
+    int numInitStages() const override { return inet::NUM_INIT_STAGES; }
+    void initialize(int stage) override
+    {
+        if (stage == inet::INITSTAGE_LAST)
+            getParentModule()->subscribe("cbrRcvdPkt", this);
+    }
+    void handleMessage(cMessage *message) override { delete message; }
+    void receiveSignal(cComponent *source, simsignal_t, intval_t, cObject *) override
+    {
+        auto *app = check_and_cast<cModule *>(source);
+        cModule *host = app->getParentModule();
+        if (strcmp(host->getName(), "ue") == 0) {
+            require(host->getIndex() >= 0 && host->getIndex() < 4, "unexpected CBR receiver");
+            received[host->getIndex()].push_back(simTime().dbl());
+        }
+        else {
+            // the server's receivers app[4..7] take the uplink of UE 0..3
+            const int ue = app->getIndex() - 4;
+            require(strcmp(host->getName(), "server") == 0 && ue >= 0 && ue < 4, "unexpected CBR receiver");
+            uplink[ue].push_back(simTime().dbl());
+        }
+    }
+
+    // Closed forms of a terminal on the surface of a sphere of radius R and a platform
+    // h0 higher; the model is not consulted.
+    static double footprintRadius(double slantRange, double h0)
+    {
+        const double R = 6371000;
+        const double c = ((R + h0) * (R + h0) + R * R - slantRange * slantRange) / (2 * R * (R + h0));
+        return R * std::acos(c);
+    }
+
+    void finish() override
+    {
+        // The ground gNodeB at 25 m, the terminals at 1.5 m, the limit 1000 m (3D distance)
+        const double groundRadius = std::sqrt(1000.0 * 1000.0 - 23.5 * 23.5);
+        // The platform at 600 km, a slant range limit of 600.52 km
+        const double satRadius = footprintRadius(600520, 600000 - 1.5);
+        // x0 [m], speed [m/s], whether the UE moves toward the cell, the cell's radius
+        struct Plan { double x0, speed; bool entering; double radius; int cell; };
+        const Plan plans[4] = {
+            { 1500, 800, true, groundRadius, 1 },
+            { 500, 800, false, groundRadius, 1 },
+            { 40000, 20000, true, satRadius, 2 },
+            { 5000, 20000, false, satRadius, 2 },
+        };
+        // The beacon interval is 20 ms, and a detachment or an attachment takes
+        // the configured handover time; this bounds both generously.
+        const double maxLatency = 0.15;
+
+        for (int i = 0; i < 4; ++i) {
+            auto *phy = check_and_cast<CoverageUePhy *>(getParentModule()->getSubmodule("ue", i)
+                    ->getSubmodule("cellularNic")->getSubmodule("nrPhy"));
+            const Plan& plan = plans[i];
+            const double crossing = plan.entering ? (plan.x0 - plan.radius) / plan.speed
+                                                  : (plan.radius - plan.x0) / plan.speed;
+            std::cout << "Coverage UE " << i << " transitions:";
+            for (unsigned j = 0; j < phy->cells.size(); ++j)
+                std::cout << " " << phy->cells[j] << "@" << phy->cellTimes[j];
+            std::cout << " s, crossing at " << crossing << " s" << std::endl;
+
+            const std::vector<int> expected = plan.entering ? std::vector<int>({0, plan.cell})
+                                                            : std::vector<int>({plan.cell, 0});
+            require(phy->cells == expected, "wrong sequence of serving cells (a UE out of coverage must start unattached, "
+                                            "a UE entering must attach once, a UE leaving must detach once)");
+            if (plan.entering)
+                require(phy->cellTimes[0] == 0, "UE not unattached from the start");
+            const double changeTime = phy->cellTimes[1];
+            require(changeTime > crossing, "the attachment or detachment precedes the crossing of the limit");
+            require(changeTime < crossing + maxLatency, "the attachment or detachment came too late after the crossing");
+
+            // Data flow only while the UE is attached, in both directions
+            for (int direction = 0; direction < 2; ++direction) {
+                const std::vector<double>& packets = direction == 0 ? received[i] : uplink[i];
+                const char *name = direction == 0 ? "downlink" : "uplink";
+                int before = 0, whileAttached = 0, after = 0;
+                for (double t : packets) {
+                    const double attachedFrom = plan.entering ? changeTime : 0.0;
+                    const double attachedTo = plan.entering ? 1e9 : changeTime;
+                    if (t < attachedFrom)
+                        ++before;
+                    else if (t <= attachedTo + 0.05)
+                        ++whileAttached;
+                    else
+                        ++after;
+                }
+                std::cout << "Coverage UE " << i << " CBR " << name << " packets unattached/attached/after-detach=" << before << "/" << whileAttached << "/" << after << std::endl;
+                require(before == 0, direction == 0 ? "a UE received data before it attached" : "a UE's data reached the server before it attached");
+                require(after == 0, direction == 0 ? "a UE received data after it detached" : "a UE's data reached the server after it detached");
+                require(whileAttached > 3, direction == 0 ? "no data reached the UE while it was attached" : "no data of the UE reached the server while it was attached");
+            }
+
+            // A UE without a serving cell has nobody to send feedback to: it must send none
+            // between the start (entering UEs) or the detachment (leaving UEs) and the end of
+            // that interval, exactly as a UE configured without a serving node
+            std::cout << "Coverage UE " << i << " feedback while detached/attached=" << phy->feedbackWhileDetached.size() << "/" << phy->feedbackWhileAttached << std::endl;
+            require(phy->feedbackWhileDetached.empty(), "a UE without a serving cell sent feedback");
+            require(phy->feedbackWhileAttached > 0, "a UE sent no feedback while attached");
+            std::cout << "Coverage UE " << i << ": " << (plan.cell == 1 ? "ground" : "satellite") << " cell, "
+                      << (plan.entering ? "starts unattached, attaches after entering" : "starts attached, detaches after leaving") << " PASS" << std::endl;
+        }
+    }
+};
+Define_Module(CoverageChecker);
+}
+
+%inifile: omnetpp.ini
+[General]
+network = NtnCoverageNetwork
+sim-time-limit = 1.6s
+*.carrierAggregation.numComponentCarriers = 2
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.carrierAggregation.componentCarrier[1].carrierFrequency = 5GHz
+*.carrierAggregation.componentCarrier[*].numerologyIndex = 0
+*.carrierAggregation.componentCarrier[*].numBands = 25
+*.gnb*.cellularNic.numCarriers = 1
+*.gnb1.cellularNic.channelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.gnb2.cellularNic.channelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.gnb*.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrPhy.typename = "CoverageUePhy"
+*.ue[*].cellularNic.numNrCarriers = 1
+*.ue[0..1].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.ue[2..3].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.ue[*].servingNodeId = 0
+*.ue[0..1].nrServingNodeId = 1
+*.ue[2..3].nrServingNodeId = 2
+**.enableHandover = true
+**.dynamicCellAssociation = true
+**.handoverHysteresis = 0dB
+*.gnb*.cellInfo.beaconInterval = 20ms
+*.gnb1.mobility.initialX = 0m
+*.gnb1.mobility.initialY = 0m
+*.gnb1.mobility.initialZ = 25m
+*.gnb2.mobility.initialX = 0m
+*.gnb2.mobility.initialY = 0m
+*.gnb2.mobility.initialZ = 600km
+*.ue[*].mobility.typename = "LinearMobility"
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 1.5m
+*.ue[*].mobility.updateInterval = 1ms
+*.ue[0].mobility.initialX = 1500m
+*.ue[0].mobility.speed = 800mps
+*.ue[0].mobility.initialMovementHeading = 180deg
+*.ue[1].mobility.initialX = 500m
+*.ue[1].mobility.speed = 800mps
+*.ue[1].mobility.initialMovementHeading = 0deg
+*.ue[2].mobility.initialX = 40km
+*.ue[2].mobility.speed = 20000mps
+*.ue[2].mobility.initialMovementHeading = 180deg
+*.ue[3].mobility.initialX = 5km
+*.ue[3].mobility.speed = 20000mps
+*.ue[3].mobility.initialMovementHeading = 0deg
+**.mobility.constraintAreaMaxX = 200km
+**.mobility.constraintAreaMaxY = 200km
+**.mobility.constraintAreaMaxZ = 1000km
+*.channelControl.carrierFrequency = 2GHz
+*.channelControl.pMax = 100000mW
+*.channelControl.sat = -150dBm
+*.channelControl.alpha = 2
+**.scenario = "URBAN_MACROCELL"
+**.dynamicLos = false
+**.fixedLos = true
+**.ntnLos = "los"
+**.terrestrialMaxDistance = 1000m
+**.maxSatelliteSlantDistance = 600.52km
+**.shadowing = false
+**.fading = false
+**.downlinkInterference = false
+**.uplinkInterference = false
+*.gnb2.cellularNic.channelModel[0].antennaGainSatellite = 38dBi
+**.antennaGainSatellite = 30dBi
+**.antennaGainUeSatellite = 0dBi
+**.eNodeBTxPower = 46dBm
+**.targetBler = 0.01
+**.blerShift = 5
+*.gnb*.cellularNic.mac.harqProcesses = 32
+*.ue[*].cellularNic.nrMac.harqProcesses = 32
+*.ue[*].cellularNic.nrMac.periodicBsrTimer = 10ms
+*.ue[*].numApps = 2
+*.server.numApps = 8
+*.ue[*].app[0].typename = "CbrReceiver"
+*.ue[*].app[0].localPort = 3000
+*.ue[*].app[1].typename = "CbrSender"
+*.ue[*].app[1].packetSize = 100B
+*.ue[*].app[1].samplingTime = 0.02s
+*.ue[*].app[1].destAddress = "server"
+*.ue[*].app[1].destPort = 4000 + ancestorIndex(1)
+*.ue[*].app[1].localPort = 3100
+*.ue[*].app[1].startTime = 0.01s
+*.server.app[0..3].typename = "CbrSender"
+*.server.app[0..3].packetSize = 100B
+*.server.app[0..3].samplingTime = 0.02s
+*.server.app[0..3].destAddress = "ue[" + string(index) + "]"
+*.server.app[0..3].destPort = 3000
+*.server.app[0..3].localPort = 3088 + index
+*.server.app[0..3].startTime = 0.01s
+*.server.app[4..7].typename = "CbrReceiver"
+*.server.app[4..7].localPort = 4000 + index - 4
+include ../../lib/defaults.ini
+
+%contains: stdout
+Coverage UE 0: ground cell, starts unattached, attaches after entering PASS
+
+%contains: stdout
+Coverage UE 1: ground cell, starts attached, detaches after leaving PASS
+
+%contains: stdout
+Coverage UE 2: satellite cell, starts unattached, attaches after entering PASS
+
+%contains: stdout
+Coverage UE 3: satellite cell, starts attached, detaches after leaving PASS
