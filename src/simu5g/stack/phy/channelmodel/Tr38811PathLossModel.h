@@ -196,6 +196,16 @@ class Tr38811PathLossModel : public PathLossModel
     LinkGeometry computeGeometry(double horizontalDistance, double heightDifference) const;
 
     /*
+     * Whether a link of this geometry is within the coverage of its platform: the
+     * platform is seen at or above minElevation (degrees) and, if maxSlantRange
+     * (meters) is not negative, no farther than that. The footprint of the
+     * platform on the ground is the set of terminal positions satisfying both;
+     * the tighter limit defines its radius. A link outside it has no usable
+     * signal (NtnChannelModel gives it ATT_OUT_OF_COVERAGE).
+     */
+    static bool isCovered(const LinkGeometry& geometry, double minElevation, double maxSlantRange);
+
+    /*
      * Signed time derivative of computeGeometry(...).slantRange, in m/s, for
      * every geometry. The distance and height are in meters; their rates are in
      * m/s in the same playground coordinates. Positive means the link is

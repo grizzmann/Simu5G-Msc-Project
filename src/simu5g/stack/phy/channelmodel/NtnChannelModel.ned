@@ -189,15 +189,19 @@ simple NtnChannelModel extends StochasticChannelModel
         double antennaGainUeSatellite @unit(dBi) = default(5dBi);
 
         // Coverage of the NTN links: a link to a platform seen below this
-        // elevation is cut off (attenuation 999 dB). The tables of TR 38.811
-        // start at 10 deg, which is also its typical minimum terminal elevation.
+        // elevation is cut off (attenuation 999 dB), and a UE does not select
+        // the platform (see ~ConnectionControlUe dynamicCellAssociation). The
+        // tables of TR 38.811 start at 10 deg, which is also its typical
+        // minimum terminal elevation. Equal in the UE and the platform.
         double minElevationAngle @unit(deg) = default(10deg);
 
         // Coverage of the NTN links: a link longer than this slant range is
         // cut off (attenuation 999 dB). Negative disables the check. For example,
         // 600.52km gives a platform at 600 km altitude a footprint of 23.9 km
         // radius with ntnGeometry = "spherical" (26.1 km with
-        // "flatElevationSphericalRange", 25.0 km with "flat").
+        // "flatElevationSphericalRange", 25.0 km with "flat"). The footprint of
+        // the platform is the intersection with minElevationAngle's: the
+        // tighter limit defines its radius. Equal in the UE and the platform.
         double maxSatelliteSlantDistance @unit(m) = default(-1m);
 
         // Doppler speed of the Jakes fading of the NTN links. true: the
@@ -240,7 +244,11 @@ simple NtnChannelModel extends StochasticChannelModel
         // Terrestrial links
         //
 
-        // A terrestrial link longer than this (3D distance) is cut off
-        // (attenuation 999 dB). Negative disables the check.
+        // The coverage radius of a ground cell: a terrestrial link longer than
+        // this (3D distance) is cut off (attenuation 999 dB), in both
+        // directions, and a UE does not select the cell (see ~ConnectionControlUe
+        // dynamicCellAssociation). Negative disables the check. It belongs to the
+        // cell: the UE's channel model and the gNodeB's must have the same value,
+        // which is checked the first time the UE evaluates a link of the cell.
         double terrestrialMaxDistance @unit(m) = default(-1m);
 }

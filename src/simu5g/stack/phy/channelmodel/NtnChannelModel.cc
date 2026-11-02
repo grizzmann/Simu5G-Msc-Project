@@ -349,17 +349,55 @@ double NtnChannelModel::getAttenuation(const RadioLink& link)
     if (isNtnLink(link))
         return getNtnAttenuation(link);
 
-    if (terrestrialMaxDistance_ >= 0) {
-        double distance = link.txCoord.distance(link.rxCoord);
-        if (distance > terrestrialMaxDistance_) {
-            // the position history defines the UE speed, so it is kept current
-            updatePositionHistory(link.stateNodeId, link.stateCoord);
-            EV << "NtnChannelModel::getAttenuation - terrestrial link of " << link.stateKey << " out of coverage (distance "
-               << distance << " m > terrestrialMaxDistance " << terrestrialMaxDistance_ << " m)" << endl;
-            return ATT_OUT_OF_COVERAGE;
-        }
+    if (!isLinkCovered(link)) {
+        // the position history defines the UE speed, so it is kept current
+        updatePositionHistory(link.stateNodeId, link.stateCoord);
+        EV << "NtnChannelModel::getAttenuation - terrestrial link of " << link.stateKey << " out of coverage (distance "
+           << link.txCoord.distance(link.rxCoord) << " m > terrestrialMaxDistance " << terrestrialMaxDistance_ << " m)" << endl;
+        return ATT_OUT_OF_COVERAGE;
     }
     return StochasticChannelModel::getAttenuation(link);
+}
+
+bool NtnChannelModel::isInCoverage(UserControlInfo *lteInfo)
+{
+    return isLinkCovered(linkFor(lteInfo));
+}
+
+bool NtnChannelModel::isLinkCovered(const RadioLink& link)
+{
+    Coord ueCoord, bsCoord;
+    getEndpoints(link, ueCoord, bsCoord);
+    if (bsCoord.z > satelliteAltitudeThreshold_) {
+        const auto geometry = ntnPathLoss_->computeGeometry(getTwoDimDistance(ueCoord, bsCoord), bsCoord.z - ueCoord.z);
+        return Tr38811PathLossModel::isCovered(geometry, minElevationAngle_, maxSatelliteSlantDistance_);
+    }
+    checkTerrestrialCoverage(link);
+    // same test as before the predicate was shared: only a distance beyond the limit is out of coverage
+    return terrestrialMaxDistance_ < 0 || !(link.txCoord.distance(link.rxCoord) > terrestrialMaxDistance_);
+}
+
+void NtnChannelModel::checkTerrestrialCoverage(const RadioLink& link)
+{
+    // a link built without identities (cellularLink()) has no base station to compare with
+    const MacNodeId bsId = link.txIsBaseStation ? link.txId : link.rxId;
+    if (bsId == NODEID_NONE || checkedCells_.count(bsId))
+        return;
+    auto *bsPhy = dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(bsId));
+    // a base station that has not set up its channel models yet is asked again at the next evaluation
+    if (bsPhy == nullptr || bsPhy->getChannelModels().empty())
+        return;
+    checkedCells_.insert(bsId);
+    auto *cellModel = dynamic_cast<NtnChannelModel *>(bsPhy->getChannelModel(carrierFrequency_));
+    if (cellModel == nullptr || cellModel == this)
+        return;
+    const double cellLimit = cellModel->par("terrestrialMaxDistance").doubleValue();
+    // any negative value disables the limit, so two negative values agree
+    if (cellLimit != terrestrialMaxDistance_ && (cellLimit >= 0 || terrestrialMaxDistance_ >= 0))
+        throw cRuntimeError("NtnChannelModel: inconsistent 'terrestrialMaxDistance' for base station %d on %g GHz: "
+                            "this model %g m, the base station's %g m. The coverage radius belongs to the cell: "
+                            "give the UE and the base station the same value (a negative one disables the limit)",
+                            static_cast<int>(num(bsId)), carrierFrequencyGHz_, terrestrialMaxDistance_, cellLimit);
 }
 
 double NtnChannelModel::getNtnAttenuation(const RadioLink& link)
@@ -377,8 +415,7 @@ double NtnChannelModel::getNtnAttenuation(const RadioLink& link)
     const Tr38811PathLossModel::LinkGeometry geometry =
         ntnPathLoss_->computeGeometry(getTwoDimDistance(ueCoord, bsCoord), bsCoord.z - ueCoord.z);
 
-    if (geometry.elevation < minElevationAngle_
-        || (maxSatelliteSlantDistance_ >= 0 && geometry.slantRange > maxSatelliteSlantDistance_))
+    if (!Tr38811PathLossModel::isCovered(geometry, minElevationAngle_, maxSatelliteSlantDistance_))
     {
         updatePositionHistory(link.stateNodeId, link.stateCoord);
         EV << "NtnChannelModel::getAttenuation - NTN link " << key << " out of coverage: elevation "

@@ -40,6 +40,88 @@ two multi-carrier runs changed only event ingredients, with packet and
 statistics ingredients unchanged. The full 226-row suite was not rerun and
 stored CI baselines were not replaced.
 
+## Cell coverage cutoffs (2026-11-02)
+
+`terrestrialMaxDistance` (ground gNodeB), `maxSatelliteSlantDistance` and
+`minElevationAngle` (satellite gNodeB) already cut a link to 999 dB, but a UE
+with `dynamicCellAssociation` still joined an out-of-coverage cell at its
+initial scan (at about -937 dBm, detached again by the first beacon
+measurement), and the ground cutoff, unlike the satellite parameters, was not in
+the first-evaluation agreement check, so the UE's downlink and the gNodeB's
+uplink could use two radii. Now the platform footprint is one stateless
+predicate (`Tr38811PathLossModel::isCovered`) shared by the link attenuation
+and the scan, the scan skips out-of-coverage cells and a UE out of the coverage
+of all of them starts unattached (it attaches later through a beacon with
+`enableHandover`), and a ground-cutoff mismatch between UE and gNodeB stops the
+run. The cutoffs stay off by default (`terrestrialMaxDistance`
+and `maxSatelliteSlantDistance` -1 m, 10 degrees minimum elevation), so no
+existing configuration changes; the guide's
+[coverage section](ntn-channel-model.md#coverage-of-the-cells) gives the footprint
+radii (23.9, 26.1 and 25.0 km at 600 km altitude and 600.52 km slant range for
+the three geometries). Radius parameters in metres and the 1.3.0 defaults
+(5 km, 600.52 km) were deliberately not added.
+
+A review of this change for side effects found a defect in its first version,
+now fixed. With the scan alone, a UE that started out of coverage looked attached
+to the modules that take the configured cell from the Binder at an earlier init
+stage: the stack's attachment ledger (`BearerManagement`, mirrored into `Ip2Nic`)
+and the feedback generator. The first uplink packet of such a UE stopped the
+run (`UE has no base station to ask`), and the generator went on sensing and
+sending for the cell the UE had not joined (220 generator events in the
+comparison run, against none for a UE configured without a serving node). The init
+branch now tells both, as the start of a detachment does. The same review made
+the ground-cutoff check treat any two negative values as equal, retry until the
+base station has its channel models, and keep the old test's behavior for a NaN
+distance.
+
+Debug verification of the final code: **22 unit tests pass**, including
+`NtnCoverage` (145 checks of the boundaries on both sides against closed forms on
+a sphere, not the model's geometry, for three altitudes and three geometries),
+and **55 module tests pass** with the existing `TwoSessionsPerUe` expected
+failure. The `NtnCoverage` module test runs a ground and a satellite gNodeB with
+one UE entering and one leaving each footprint, default `minRssi`, CBR in both
+directions; the crossing instants come from the closed forms, attachment must
+follow the entering UE's crossing and detachment the leaving UE's within
+150 ms (observed 40-43 ms), data flow either way only while attached, and the
+UE's PHY sends no feedback without a serving cell. It is deterministic across
+seed sets. Against the preceding library (HEAD `a998049`, built in a scratch
+copy and loaded by path) it fails, for the ground entering UE as cell 1 at 0 s,
+none at 0.025 s, cell 1 at 0.665 s instead of none, cell 1; `NtnCoverageMismatch`
+fails there too (the run completes with exit code 0 instead of stopping). With
+only the feedback-generator call removed, the feedback check fails (111
+transmissions while unattached); before the ledger call, the uplink traffic
+stopped the run.
+
+Side-effect checks against that HEAD control, all in the debug build: all 226
+fingerprint rows give the same results (225 identical completed rows, and
+`FileTransfer-D2D` stops identically with its existing H-ARQ error at 5.143 s;
+12 completed rows match the stored values and 213 differ, as before, and the
+expected CSVs are unchanged); `SatelliteLink`, `LeoPass` and `CarrierGroups` are
+bit-identical over their full 2, 20 and 22 s; the multi-cell standalone example
+with 10 moving UEs, NtnChannelModel, a cutoff enabled but never exceeded and
+handover is bit-identical for downlink and uplink traffic and for both declaration orders of
+UEs and gNodeBs. With a 150 m cutoff, UEs that start out of coverage are
+bit-identical in all four fingerprint ingredients over 12 s (X2, handover,
+traffic in both directions, both declaration orders) to the same UEs configured
+without a serving node and without the scan, and so are four dual-connectivity
+configurations whose NR leg starts out of coverage. Longer (30 s) runs
+completed without errors, with initially unattached UEs attaching later and UEs
+that left coverage detaching and reattaching. A UE with
+`NtnChannelModel` served by a gNodeB without it runs. The ground-cutoff
+mismatch is caught in both declaration orders. Not covered: a UE with an RNI
+stats collector (`hasRniSupport`) stops the run on any attach-from-nowhere or
+detach in `Binder::moveUeCollector()`, on HEAD too; a dual-connectivity UE whose
+NR leg is the anchor stack (`Ip2Nic` chooses it before the scan); and, as before,
+the ledger and generator are not updated for a dynamic association to a cell other
+than the configured one. This establishes the cutoff, scan, attach and detach
+behavior and that default configurations are unchanged. It does not calibrate
+coverage or capacity: a cutoff is a step, not an antenna pattern or beam. The
+satellite end-to-end case uses the slant-range cutoff (the minimum elevation is
+checked in the unit test); a gNodeB without `NtnChannelModel` has no cutoff to
+agree with and limits only the UE's downlink; background UEs and background-cell
+interference were not examined. The initial-scan order dependence (NaN transmit
+power when the UE is declared before its gNodeBs) is unchanged and remains open.
+
 ## Foreground RAC band-mask correction (2026-11-01)
 
 The shared LTE/NR foreground RAC loop now copies the caller's common band

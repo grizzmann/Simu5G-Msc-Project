@@ -1,0 +1,30 @@
+%description:
+The coverage radius of a ground cell belongs to the cell: a UE whose
+NtnChannelModel has another terrestrialMaxDistance than the gNodeB's would reach
+cells that the gNodeB's uplink does not (or the reverse), so the UE's
+first evaluation of a link of that gNodeB, here its initial cell scan, rejects
+the configuration instead of simulating asymmetric coverage.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 0.5s
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+**.dynamicCellAssociation = true
+*.gnb.cellularNic.channelModel[*].terrestrialMaxDistance = 1000m
+*.ue[*].cellularNic.nrChannelModel[*].terrestrialMaxDistance = 500m
+**.shadowing = false
+**.fading = false
+include ../../lib/defaults.ini
+
+%exitcode: 1
+
+%contains: stderr
+NtnChannelModel: inconsistent 'terrestrialMaxDistance' for base station
+
+%contains: stderr
+this model 500 m, the base station's 1000 m

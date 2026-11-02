@@ -91,7 +91,8 @@ void ConnectionControlUe::initialize(int stage)
         // find the best candidate cell
         bool dynamicCellAssociation = par("dynamicCellAssociation").boolValue();
         if (dynamicCellAssociation) {
-            phy_->findCandidateEnb(candidateServingNodeId_, candidateServingNodeRssi_);
+            bool allOutOfCoverage = false;
+            phy_->findCandidateEnb(candidateServingNodeId_, candidateServingNodeRssi_, &allOutOfCoverage);
 
             // Keep the configured serving cell if no candidate was found, otherwise the UE
             // would be left detached while the binder still records the configured cell.
@@ -103,6 +104,27 @@ void ConnectionControlUe::initialize(int stage)
                 }
                 servingNodeId_ = candidateServingNodeId_;
                 servingNodeRssi_ = candidateServingNodeRssi_;
+            }
+            else if (allOutOfCoverage && servingNodeId_ != NODEID_NONE) {
+                // The base stations of this technology and carrier exist but the UE is out of
+                // the coverage of every one of them (a channel model that limits coverage, see
+                // NtnChannelModel): it has no cell to attach to, so it starts as a UE configured
+                // without a serving node. It attaches when it measures a beacon of a cell it
+                // is in the coverage of (enableHandover).
+                EV << "ConnectionControlUe::initialize - UE " << nodeId_ << " is out of the coverage of all the cells, starting unattached" << endl;
+                binder_->unregisterServingNode(servingNodeId_, nodeId_);
+                servingNodeId_ = NODEID_NONE;
+
+                // The stack's attachment ledger and the feedback generator took the configured
+                // cell from the Binder before this stage (see BearerManagement::initialize()).
+                // A UE without a serving node must not look attached to them: uplink packets
+                // would enter a stack with no cell, and feedback would go on being produced.
+                // This is what the start of a detachment does (see triggerHandover(), doHandover()).
+                if (isNr_)
+                    bearerManagement_->setNrServingNodeId(NODEID_NONE);
+                else
+                    bearerManagement_->setServingNodeId(NODEID_NONE);
+                fbGen_->handleHandover(NODEID_NONE);
             }
         }
 

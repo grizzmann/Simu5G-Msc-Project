@@ -69,12 +69,13 @@ void PhyUe::initialize(int stage)
     }
 }
 
-void PhyUe::findCandidateEnb(MacNodeId& outCandidateMasterId, double& outCandidateMasterRssi)
+void PhyUe::findCandidateEnb(MacNodeId& outCandidateMasterId, double& outCandidateMasterRssi, bool *outAllOutOfCoverage)
 {
     // this is a fictitious frame that needs to compute the SINR
     LteAirFrame *frame = new LteAirFrame("cellSelectionFrame");
     UserControlInfo *cInfo = new UserControlInfo();
     outCandidateMasterId = NODEID_NONE;
+    int numScanned = 0, numOutOfCoverage = 0;
 
     // get the list of all eNodeBs in the network
     for (const auto &enbInfo : binder_->getEnbList()) {
@@ -100,6 +101,13 @@ void PhyUe::findCandidateEnb(MacNodeId& outCandidateMasterId, double& outCandida
         cInfo->setCoord(cellPos);
         cInfo->setFrameType(BROADCASTPKT);
         cInfo->setDirection(DL);
+        // a base station whose coverage does not contain the UE cannot be heard
+        ++numScanned;
+        if (!primaryChannelModel_->isInCoverage(cInfo)) {
+            ++numOutOfCoverage;
+            EV << "PhyUe::findCandicateEnb - cell " << cellId << " is out of coverage" << endl;
+            continue;
+        }
         // get RSSI from the BS
         double rssi = 0;
         std::vector<double> rssiV = primaryChannelModel_->getRSRP(frame, cInfo);
@@ -114,6 +122,8 @@ void PhyUe::findCandidateEnb(MacNodeId& outCandidateMasterId, double& outCandida
     }
     delete cInfo;
     delete frame;
+    if (outAllOutOfCoverage != nullptr)
+        *outAllOutOfCoverage = numScanned > 0 && numOutOfCoverage == numScanned;
 }
 
 void PhyUe::handleSelfMessage(cMessage *msg)
