@@ -81,6 +81,9 @@ class ConnectionControlUe : public ConnectionControlBase
 
     /** Statistic for serving cell */
     static simsignal_t servingCellSignal_;
+    /** Handover procedure events (observation only): measurement report, execution start */
+    static simsignal_t handoverReportSignal_;
+    static simsignal_t handoverStartSignal_;
 
     /** Self message to trigger handover procedure evaluation */
     cMessage *handoverStarter_ = nullptr;
