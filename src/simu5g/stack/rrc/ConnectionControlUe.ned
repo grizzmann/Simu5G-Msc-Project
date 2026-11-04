@@ -78,5 +78,16 @@ simple ConnectionControlUe like IConnectionControl
 
         @signal[servingCell];
         @statistic[servingCell](title="ID of the serving cell for the UE"; unit=""; source="servingCell"; record=vector);
+        // Handover procedure events, for observation only (emitting them changes nothing):
+        // handoverReport when the UE sends a measurement report to its serving cell
+        // (value: the reported best cell); handoverStart when it starts executing a
+        // handover, an attachment or a detachment (value: the target cell, 0 when
+        // detaching), i.e. on the handover command, after which the configured
+        // handoverDetachmentTime + handoverAttachmentTime pass before servingCell
+        // records the completion.
+        @signal[handoverReport](type=long);
+        @statistic[handoverReport](title="cell reported in a measurement report"; unit=""; source="handoverReport"; record=count,vector; interpolationmode=none);
+        @signal[handoverStart](type=long);
+        @statistic[handoverStart](title="target cell of a handover execution start"; unit=""; source="handoverStart"; record=count,vector; interpolationmode=none);
 
 }

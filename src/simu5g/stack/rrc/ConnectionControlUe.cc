@@ -29,6 +29,8 @@ using namespace omnetpp;
 Define_Module(ConnectionControlUe);
 
 simsignal_t ConnectionControlUe::servingCellSignal_ = registerSignal("servingCell");
+simsignal_t ConnectionControlUe::handoverReportSignal_ = registerSignal("handoverReport");
+simsignal_t ConnectionControlUe::handoverStartSignal_ = registerSignal("handoverStart");
 
 ConnectionControlUe::~ConnectionControlUe()
 {
@@ -332,6 +334,7 @@ void ConnectionControlUe::triggerHandover()
     // Attachment from nowhere and detachment are the UE's own.
     if (servingNodeId_ != NODEID_NONE && candidateServingNodeId_ != NODEID_NONE) {
         MeasurementReport report{servingNodeId_, servingNodeRssi_, candidateServingNodeId_, candidateServingNodeRssi_};
+        emit(handoverReportSignal_, (long)candidateServingNodeId_);
         baseStationControl(servingNodeId_)->measurementReport(nodeId_, report);
         if (handoverTrigger_ == nullptr) // network policy declined the report
             triggeredHandover_.reset();
@@ -404,6 +407,8 @@ void ConnectionControlUe::startHandover()
     // (Dual-stack UEs keep it until doHandover(), so the other leg can see the handover in progress.)
     if (!hasOtherLeg())
         triggeredHandover_.reset();
+
+    emit(handoverStartSignal_, (long)candidateServingNodeId_);
 
     // Calculate handover latency and schedule trigger message
     double handoverLatency;
