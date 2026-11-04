@@ -207,3 +207,36 @@ twice. The two regressions fail on the preserved pre-fix library. This is a
 scheduler contract test, not a complete physical random-access procedure.
 
     MODE=debug ./runtest RacBandIsolationLte.test RacBandIsolationNr.test
+
+DlRtxBandMask.test checks DL H-ARQ retransmission resources on a gNB with two
+6-band carriers, with real retransmissions (low power, Jakes fading, high
+targetBler) through a probe around the real LteSchedulerEnbDl::rtxschedule.
+Every added block must lie on the carrier, inside the mask passed and inside
+the bands the AMC allows the UE; a selected retransmission must get blocks,
+and no band may be allocated twice. On every second call the probe also
+reserves, in a copy of the carrier mask, the lowest band allowed to a UE with
+a pending retransmission (a controlled input: the only caller otherwise
+passes the carrier mask). The pre-fix library fails (retransmissions on the
+other carrier, on disallowed bands and on reserved bands), and so does each
+half of the fix alone: the caller mask combination in rtxschedule and the
+band position in schedulePerAcidRtx.
+
+NrSoDlGrantSizing.test checks NR DL grant sizing with SI/SO framing (RLC UM):
+one stationary UE without fading on a 6-band carrier gets three flows of
+1000-byte SDUs every 20 ms, two of them 1 us apart. Every SDU must arrive
+within 10 ms. The pre-fix scheduler delivered the second SDU of each pair one
+inter-arrival late, because its fixed header allowance left the tail in the
+RLC; the lone flow is a control that passes either way. The bound is a
+regression bound for this fixture, not a latency target.
+
+    MODE=debug ./runtest DlRtxBandMask.test NrSoDlGrantSizing.test
+
+NrNtnDlHarq.test checks the NR DL eligibility check with all H-ARQ processes
+in use: a saturated DL CBR flow over a 600-km NTN link keeps the five NR
+processes waiting for feedback. The scheduler must leave the UE's data queued
+(LteSchedulerEnbDl::checkEligibility returns false, as NrSchedulerGnbUl's does
+for UL) instead of granting it, after which macPduMake() discarded the PDU for
+want of a process. The pre-fix library discards 245 PDUs and delivers 707000
+bytes, under the test's 745000-byte bound.
+
+    ./runtest NrNtnDlHarq.test
