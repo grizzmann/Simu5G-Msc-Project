@@ -117,6 +117,11 @@ class LteSchedulerEnb : public cSimpleModule
     // scheduler reserves the same segment-state header the RLC TX emits.
     std::map<MacCid, bool> soFrontIsContinuation_;
 
+    // NR-SO DL: bytes needed to drain the whole virtual buffer of cid -- one MAC header
+    // plus, for every queued SDU, its payload and its own RLC header, sized as the grant
+    // drain in scheduleGrant() and the RLC TX size them.
+    unsigned int soDlQueueDemand(MacCid cid, const LteMacBuffer *conn) const;
+
     // Codeword list
     LteMacAllocatedCws allocatedCws_;
 
@@ -133,6 +138,18 @@ class LteSchedulerEnb : public cSimpleModule
     /// Statistics
     static simsignal_t avgServedBlocksDlSignal_;
     static simsignal_t avgServedBlocksUlSignal_;
+
+    // Per-carrier DL resource blocks (enabled by the MAC's servedBlocksDlPerCarrierInterval):
+    // the blocks allocated on each carrier's bands, averaged over the scheduling slots of
+    // each interval and emitted once per interval, one signal per carrier
+    std::vector<GHz> carrierStatFrequency_;
+    std::vector<simsignal_t> carrierStatSignal_;
+    std::vector<double> carrierStatBlocks_;
+    unsigned long carrierStatSlots_ = 0;
+    simtime_t carrierStatInterval_;
+    simtime_t carrierStatNext_;
+    void initializeCarrierStatistics();
+    void carrierBlockStatistics(bool sleep);
 
     // pre-made BandLimit structure used when no band limit is given to the scheduler
     std::vector<BandLimit> emptyBandLim_;

@@ -1,0 +1,289 @@
+%description:
+DL H-ARQ retransmissions must use only resources of their own carrier that
+the caller's mask leaves free and that the AMC allows the UE. Two defects of
+LteSchedulerEnbDl (shared by LTE and NR) are covered:
+
+- rtxschedule replaced the caller's band mask by the UE's pilot bands, or by
+  none, so that bands the caller excluded could be used;
+- schedulePerAcidRtx recorded each assignment on the band at the
+  assignment's position in its list of assigned bands, not on the band that
+  had been assigned. Every band skipped before it (another carrier's band, or
+  one the AMC does not allow the UE) shifted the allocation onto a wrong band:
+  retransmissions of the second carrier landed on the first carrier's bands,
+  and the allocator could refuse the wrong band, leaving a retransmission
+  selected with no resources.
+
+A gNB with two adjacent 6-band carriers (2 GHz: bands 0-5, 2.2 GHz: bands
+6-11) serves two stationary UEs configured on both carriers with saturating
+DL CBR traffic. A low gNB power (-10 dBm, DL SINR of roughly 15-18 dB),
+Jakes fading and a high targetBler make retransmissions frequent and make the
+AMC exclude some bands of each carrier. The real DL scheduler is wrapped by a
+probe. On every second call that has a pending retransmission, the probe
+passes a copy of the carrier's mask that also reserves the lowest band the
+AMC allows the first UE with a pending retransmission, as a caller's common
+reservation would (a controlled input, as in the RAC band-isolation tests;
+otherwise the only caller passes the carrier's mask, which the AMC's bands
+already respect). Around every call it requires that
+
+- every resource block added for a UE lies within the carrier's bands, within
+  the mask passed and within the bands the AMC allows that UE on the carrier;
+- a UE that had a process selected for retransmission received blocks, and
+  blocks were added only for such a UE;
+- no band is allocated more than once, and neither mask is modified.
+
+The run must contain at least 20 retransmissions on each carrier, blocks
+after a carrier's first allowed band, and at least 10 reservations per carrier
+of a band that a UE with a pending retransmission was allowed.
+
+The scheduler before the correction fails with 826 violations of all these
+kinds. Each half of the correction alone also fails: with only the band
+position corrected, retransmissions use the reserved band (182 violations);
+with only the mask corrected, they also land on another carrier's bands and
+on bands the AMC does not allow (688). One NR cell is exercised; the LTE eNB
+uses the same class.
+
+%file: DlRtxBandMask.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+import simu5g.stack.mac.NrMacGnb;
+import simu5g.stack.mac.scheduler.LteSchedulerEnbDl;
+simple RtxProbeScheduler extends LteSchedulerEnbDl {
+    parameters:
+        int minRetransmissionsPerCarrier = default(20);
+        @class(RtxProbeScheduler);
+}
+module RtxProbeMac extends NrMacGnb {
+    parameters:
+        dlSchedulerType @enum(LteSchedulerEnbDl,RtxProbeScheduler) = default("RtxProbeScheduler");
+}
+network DlRtxBandMaskNetwork extends NrSessionTestNetwork {
+    parameters:
+        numUe = 2;
+}
+
+%file: DlRtxBandMask.cc
+#include <algorithm>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <set>
+#include <sstream>
+#include <vector>
+#include "simu5g/common/cellInfo/CellInfo.h"
+#include "simu5g/stack/mac/LteMacEnb.h"
+#include "simu5g/stack/mac/allocator/LteAllocationModule.h"
+#include "simu5g/stack/mac/amc/LteAmc.h"
+#include "simu5g/stack/mac/amc/UserTxParams.h"
+#include "simu5g/stack/mac/buffer/harq/LteHarqBufferTx.h"
+#include "simu5g/stack/mac/buffer/harq/LteHarqProcessTx.h"
+#include "simu5g/stack/mac/scheduler/LteSchedulerEnbDl.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+
+namespace DlRtxBandMask {
+
+class RtxProbeScheduler : public LteSchedulerEnbDl
+{
+    struct CarrierCount { long calls = 0, retransmissions = 0, laterBand = 0, reservedChecks = 0; };
+    std::map<double, CarrierCount> counts;
+    long violations = 0;
+
+    // H-ARQ units marked for (re)transmission in this slot
+    static size_t markedUnits(LteHarqBufferTx *buffer)
+    {
+        size_t marked = 0;
+        for (LteHarqProcessTx *process : *buffer->getHarqProcesses())
+            marked += process->selectedUnitsIds().size();
+        return marked;
+    }
+
+    // H-ARQ units waiting for a retransmission
+    static size_t pendingUnits(LteHarqBufferTx *buffer)
+    {
+        size_t pending = 0;
+        for (LteHarqProcessTx *process : *buffer->getHarqProcesses())
+            for (const UnitStatus& unit : process->getProcessStatus())
+                if (unit.second == TXHARQ_PDU_BUFFERED)
+                    ++pending;
+        return pending;
+    }
+
+    void violation(const std::string& what)
+    {
+        if (++violations <= 10)
+            std::cout << "DL rtx band mask violation at t=" << simTime() << ": " << what << std::endl;
+    }
+
+  protected:
+    bool rtxschedule(GHz carrierFrequency, BandLimitVector *bandLim) override
+    {
+        CellInfo *cellInfo = mac_->getCellInfo();
+        const unsigned numBands = cellInfo->getNumBands();
+        const unsigned first = cellInfo->getCarrierStartingBand(carrierFrequency);
+        const unsigned last = cellInfo->getCarrierLastBand(carrierFrequency);
+        CarrierCount& count = counts[carrierFrequency.get()];
+
+        HarqTxBuffers *harq = mac_->getHarqTxBuffers(carrierFrequency);
+
+        // Controlled input on every second call: a copy of the carrier's mask that also
+        // reserves, as a caller's common reservation would, the lowest band the AMC
+        // allows the first UE with a pending retransmission (the band an allocation
+        // that ignored the reservation would take first)
+        BandLimitVector reservedMask;
+        BandLimitVector *mask = bandLim;
+        std::set<Band> reserved;
+        const BandLimitVector original = bandLim != nullptr ? *bandLim : BandLimitVector();
+        if (bandLim != nullptr && harq != nullptr && count.calls % 2 == 1)
+            for (auto& [ue, buffer] : *harq)
+                if (pendingUnits(buffer) > 0) {
+                    const std::set<Band>& allowed = mac_->getAmc()->computeTxParams(ue, DL, carrierFrequency).readBands();
+                    if (!allowed.empty())
+                        reserved = {*allowed.begin()};
+                    break;
+                }
+        if (!reserved.empty()) {
+            reservedMask = *bandLim;
+            for (auto& limit : reservedMask)
+                if (reserved.count(limit.band_))
+                    std::fill(limit.limit_.begin(), limit.limit_.end(), -2);
+            mask = &reservedMask;
+        }
+        const BandLimitVector callerMask = mask != nullptr ? *mask : BandLimitVector();
+
+        std::map<MacNodeId, std::vector<unsigned>> before;
+        std::map<MacNodeId, size_t> markedBefore, pendingBefore;
+        if (harq != nullptr)
+            for (auto& [ue, buffer] : *harq) {
+                for (unsigned b = 0; b < numBands; ++b)
+                    before[ue].push_back(allocator_->getBlocks(MACRO, Band(b), ue));
+                markedBefore[ue] = markedUnits(buffer);
+                pendingBefore[ue] = pendingUnits(buffer);
+            }
+
+        bool ret = LteSchedulerEnbDl::rtxschedule(carrierFrequency, mask);
+
+        ++count.calls;
+        auto unchanged = [](const BandLimitVector& now, const BandLimitVector& then) {
+            bool same = now.size() == then.size();
+            for (size_t i = 0; same && i < then.size(); ++i)
+                same = now[i].band_ == then[i].band_ && now[i].limit_ == then[i].limit_;
+            return same;
+        };
+        if (mask != nullptr && !unchanged(*mask, callerMask))
+            violation("the caller's band mask was modified");
+        if (bandLim != nullptr && !unchanged(*bandLim, original))
+            violation("the carrier's band mask was modified");
+        for (auto& [ue, blocksBefore] : before) {
+            std::ostringstream where;
+            where << "UE " << ue << " on " << carrierFrequency.get() << " GHz";
+            std::set<Band> allowed = mac_->getAmc()->computeTxParams(ue, DL, carrierFrequency).readBands();
+            if (UsableBands *pilot = mac_->getAmc()->getPilotUsableBands(ue)) {
+                std::set<Band> usable(pilot->begin(), pilot->end());
+                std::set<Band> both;
+                std::set_intersection(allowed.begin(), allowed.end(), usable.begin(), usable.end(), std::inserter(both, both.end()));
+                allowed = both;
+            }
+            // a reservation that excluded a band this UE could have used for a pending retransmission
+            if (pendingBefore[ue] > 0)
+                for (Band b : reserved)
+                    if (allowed.count(b)) {
+                        ++count.reservedChecks;
+                        break;
+                    }
+            unsigned added = 0;
+            for (unsigned b = 0; b < numBands; ++b) {
+                const unsigned now = allocator_->getBlocks(MACRO, Band(b), ue);
+                if (now < blocksBefore[b]) {
+                    violation(where.str() + ": blocks were removed from band " + std::to_string(b));
+                    continue;
+                }
+                if (now == blocksBefore[b])
+                    continue;
+                added += now - blocksBefore[b];
+                if (b < first || b > last)
+                    violation(where.str() + ": retransmission on band " + std::to_string(b) + " of another carrier");
+                for (const auto& limit : callerMask)
+                    if (limit.band_ == Band(b) && !limit.limit_.empty() && limit.limit_.at(0) == -2)
+                        violation(where.str() + ": retransmission on band " + std::to_string(b) + " excluded by the caller");
+                if (allowed.find(Band(b)) == allowed.end())
+                    violation(where.str() + ": retransmission on band " + std::to_string(b) + " not allowed by the AMC");
+                else if (!allowed.empty() && Band(b) != *allowed.begin())
+                    ++count.laterBand;
+            }
+            const bool selected = markedUnits((*harq)[ue]) > markedBefore[ue];
+            if (selected) {
+                ++count.retransmissions;
+                if (added == 0)
+                    violation(where.str() + ": retransmission selected without resource blocks");
+            }
+            else if (added > 0)
+                violation(where.str() + ": blocks allocated without a selected retransmission");
+        }
+        for (unsigned b = 0; b < numBands; ++b)
+            if (allocator_->getAllocatedBlocks(MAIN_PLANE, MACRO, Band(b)) > 1)
+                violation("band " + std::to_string(b) + " allocated more than once");
+        return ret;
+    }
+
+    void finish() override
+    {
+        LteSchedulerEnbDl::finish();
+        bool enough = counts.size() == 2;
+        for (const auto& [ghz, count] : counts) {
+            std::cout << "DL rtx band mask " << ghz << " GHz: " << count.retransmissions << " retransmissions in "
+                      << count.calls << " calls, " << count.laterBand << " blocks after the first allowed band, "
+                      << count.reservedChecks << " pending with an allowed band reserved" << std::endl;
+            const long minimum = par("minRetransmissionsPerCarrier").intValue();
+            enough = enough && count.retransmissions >= minimum && count.laterBand > 0 && count.reservedChecks >= minimum / 2;
+        }
+        std::cout << "DL rtx band mask: " << violations << " violations" << std::endl;
+        if (violations == 0 && enough)
+            std::cout << "DL rtx band mask PASS" << std::endl;
+        else
+            std::cout << "DL rtx band mask FAIL" << std::endl;
+    }
+};
+Define_Module(RtxProbeScheduler);
+
+} // namespace DlRtxBandMask
+
+%inifile: omnetpp.ini
+[General]
+network = DlRtxBandMaskNetwork
+sim-time-limit = 1s
+*.gnb.cellularNic.mac.typename = "RtxProbeMac"
+*.carrierAggregation.numComponentCarriers = 2
+*.carrierAggregation.componentCarrier[*].numerologyIndex = 0
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.carrierAggregation.componentCarrier[1].carrierFrequency = 2.2GHz
+*.carrierAggregation.componentCarrier[*].numBands = 6
+*.gnb.cellularNic.numCarriers = 2
+*.gnb.cellularNic.channelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.gnb.cellularNic.channelModel[1].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.ue[*].cellularNic.numNrCarriers = 2
+*.ue[*].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.ue[*].cellularNic.nrChannelModel[1].componentCarrierModule = "carrierAggregation.componentCarrier[1]"
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.ue[*].mobility.typename = "StationaryMobility"
+**.fading = true
+**.fadingType = "JAKES"
+**.shadowing = false
+**.targetBler = 0.3
+**.eNodeBTxPower = -10dBm
+*.ue[*].numApps = 1
+*.server.numApps = 2
+*.ue[*].app[0].typename = "CbrReceiver"
+*.ue[*].app[0].localPort = 1000
+*.server.app[*].typename = "CbrSender"
+*.server.app[*].destAddress = "ue[" + string(ancestorIndex(0)) + "]"
+*.server.app[*].destPort = 1000
+*.server.app[*].localPort = 3088 + ancestorIndex(0)
+*.server.app[*].packetSize = 1000B
+*.server.app[*].samplingTime = 1ms
+*.server.app[*].startTime = 0.01s
+# after the settings above: in an ini file the first matching line wins
+include ../../lib/defaults.ini
+
+%contains: stdout
+DL rtx band mask PASS

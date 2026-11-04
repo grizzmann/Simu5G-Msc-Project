@@ -97,6 +97,14 @@ module LteMacEnb extends LteMacBase
         @signal[avgServedBlocksUl];
         @statistic[avgServedBlocksUl](title="Average number of allocated Resource Blocks in the Dl"; unit="blocks"; source="avgServedBlocksUl"; record=mean,vector);
 
+        // Per-carrier DL resource-block occupancy: when > 0, the DL scheduler emits, once
+        // per interval and for each carrier, the blocks allocated on that carrier's bands
+        // averaged over the interval's scheduling slots, as statistic
+        // servedBlocksDl_<carrier frequency in MHz>MHz. 0 disables it.
+        double servedBlocksDlPerCarrierInterval @unit(s) = default(0s);
+        @signal[servedBlocksDl_*MHz](type=double);
+        @statisticTemplate[servedBlocksDlPerCarrier](title="Allocated DL resource blocks per scheduling slot on one carrier, averaged over servedBlocksDlPerCarrierInterval"; unit="blocks"; record=mean,vector);
+
     submodules:
         amc: <amcType> like ILteAmc {
             @display("p=60,140");

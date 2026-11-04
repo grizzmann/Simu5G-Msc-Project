@@ -1,0 +1,144 @@
+%description:
+NR DL grants on an RLC UM bearer with NR SI/SO framing (soFraming, the NR
+default for UM) must cover the headers the RLC actually emits. Every SDU or
+segment goes in its own RLC PDU, whose header depends on its segment state
+(TS 38.322 section 6.2.1.3, as nrUmHeaderBytes() sizes it: 1 byte for a
+complete SDU, more for a first segment, 2 bytes more again, the SO field, for
+a later segment), and the TB carries one MAC header. The scheduler used to
+add one fixed MAC_HEADER + RLC_HEADER_UM (2 + 2 bytes) allowance per codeword:
+a continuation segment, or several queued SDUs, needed more. The grant then
+fell a few bytes short, the RLC kept the tail of the SDU, the scheduler's
+virtual buffer reached zero and the connection was deactivated until the next
+SDU arrived, delaying the SDU by one inter-arrival time.
+
+One stationary UE without fading or shadowing (so without H-ARQ errors) on a
+6-band carrier, where a 1000-byte SDU is segmented over several slots,
+receives three flows of 1000-byte SDUs, each every 20 ms:
+
+- "pair-first" and "pair-second": their SDUs arrive 1 us apart, so that two
+  SDUs are queued together (one RLC header for each queued SDU);
+- "single": its SDUs arrive alone, 2 ms before each pair. Lone segmented SDUs
+  do not reach the shortfall in this fixture (the allocated blocks happen to
+  leave room for the continuation header); the flow is a control.
+
+Every flow must receive all its 50 SDUs, each within 10 ms (half the
+inter-arrival time). The scheduler before the correction delivered 49 of the
+50 "pair-second" SDUs about 22 ms after sending (one inter-arrival late) and
+the last not at all, while the other two flows met the bound. The delay bound
+is a regression bound for this fixture, not a latency target.
+
+%file: NrSoDlGrantSizing.ned
+simple SoDlDelayChecker
+{
+    parameters:
+        string receivers;       // receiver module paths, separated by spaces
+        string names;           // one name per receiver, for the report
+        double maxDelay @unit(s);
+        int expectedSdus;       // SDUs each receiver must get
+        @class(SoDlDelayChecker);
+}
+network NrSoDlGrantSizingNetwork extends simu5g.test.moduletest.lib.NrSessionTestNetwork
+{
+    submodules:
+        checker: SoDlDelayChecker;
+}
+
+%file: NrSoDlGrantSizing.cc
+#include <iostream>
+#include <string>
+#include <vector>
+#include <omnetpp.h>
+
+using namespace omnetpp;
+
+namespace NrSoDlGrantSizing {
+
+class SoDlDelayChecker : public cSimpleModule, public cListener
+{
+    struct Flow { std::string name; cComponent *receiver = nullptr; long sdus = 0, late = 0; simtime_t worst; };
+    std::vector<Flow> flows;
+
+  public:
+    using cListener::finish;  // keep the listener's finish(cComponent *, simsignal_t) visible
+
+  protected:
+    void initialize() override
+    {
+        std::vector<std::string> paths = cStringTokenizer(par("receivers")).asVector();
+        std::vector<std::string> names = cStringTokenizer(par("names")).asVector();
+        if (paths.size() != names.size())
+            throw cRuntimeError("one name per receiver required");
+        for (size_t i = 0; i < paths.size(); ++i) {
+            Flow flow;
+            flow.name = names[i];
+            flow.receiver = getModuleByPath(paths[i].c_str());
+            flow.receiver->subscribe("cbrFrameDelay", this);
+            flows.push_back(flow);
+        }
+    }
+    void record(cComponent *source, simtime_t delay)
+    {
+        for (Flow& flow : flows)
+            if (flow.receiver == source) {
+                ++flow.sdus;
+                if (delay > flow.worst)
+                    flow.worst = delay;
+                if (delay > par("maxDelay").doubleValue())
+                    ++flow.late;
+                return;
+            }
+        throw cRuntimeError("delay from an unexpected receiver");
+    }
+    void receiveSignal(cComponent *source, simsignal_t, const SimTime& delay, cObject *) override { record(source, delay); }
+    void receiveSignal(cComponent *source, simsignal_t, double delay, cObject *) override { record(source, delay); }
+    void finish() override
+    {
+        bool pass = true;
+        for (const Flow& flow : flows) {
+            std::cout << "NR SO DL grant sizing " << flow.name << ": " << flow.sdus << " of "
+                      << par("expectedSdus").intValue() << " SDUs, worst delay " << flow.worst << " s, "
+                      << flow.late << " later than " << par("maxDelay").doubleValue() << " s" << std::endl;
+            pass = pass && flow.late == 0 && flow.sdus == par("expectedSdus").intValue();
+        }
+        std::cout << "NR SO DL grant sizing " << (pass ? "PASS" : "FAIL") << std::endl;
+    }
+};
+Define_Module(SoDlDelayChecker);
+
+} // namespace NrSoDlGrantSizing
+
+%inifile: omnetpp.ini
+[General]
+network = NrSoDlGrantSizingNetwork
+# 50 SDUs per flow, the last sent at 990.5 ms ("single") and 992.5 ms (the
+# pair), each with its 10 ms to arrive before the end
+sim-time-limit = 1.0026s
+*.checker.receivers = "^.ue[0].app[0] ^.ue[0].app[1] ^.ue[0].app[2]"
+*.checker.names = "single pair-first pair-second"
+*.checker.maxDelay = 10ms
+*.checker.expectedSdus = 50
+**.numBands = 6
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+**.fading = false
+**.shadowing = false
+*.ue[*].mobility.typename = "StationaryMobility"
+*.ue[0].numApps = 3
+*.server.numApps = 3
+*.ue[0].app[*].typename = "CbrReceiver"
+*.ue[0].app[*].localPort = 1000 + ancestorIndex(0)
+*.server.app[*].typename = "CbrSender"
+*.server.app[*].destAddress = "ue[0]"
+*.server.app[*].destPort = 1000 + ancestorIndex(0)
+*.server.app[*].localPort = 3088 + ancestorIndex(0)
+*.server.app[*].packetSize = 1000B
+*.server.app[*].samplingTime = 20ms
+*.server.app[*].finishTime = 1s
+*.server.app[0].startTime = 0.0105s
+*.server.app[1].startTime = 0.0125s
+*.server.app[2].startTime = 0.012501s
+# after the settings above: in an ini file the first matching line wins
+include ../../lib/defaults.ini
+
+%contains: stdout
+NR SO DL grant sizing PASS

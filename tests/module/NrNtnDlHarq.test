@@ -1,0 +1,61 @@
+%description:
+An NR gNB must not grant new DL data to a UE whose H-ARQ processes are all
+still in use. Over a 600-km NTN service link every process waits for its
+feedback for a round trip plus the feedback evaluation time, so a saturated
+DL flow keeps all five default NR processes occupied. The DL eligibility
+check (LteSchedulerEnbDl::checkEligibility) used to treat "no free process"
+as eligible: the scheduler granted the UE, the RLC carved data for the grant,
+and macPduMake() deleted the MAC PDU for want of a process, silently and with
+the RLC data in it. With segmented SDUs (RLC UM SI/SO) the remaining segments
+of each such SDU were wasted too. The UL check (NrSchedulerGnbUl) already
+returned false in this case. Never discard a newly built DL PDU because it
+has no H-ARQ process, and deliver more than 745000 bytes in the run: the
+pre-fix library discarded 245 PDUs and delivered 707000, the corrected one
+782600 (a regression bound for this fixture, not a throughput target).
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 0.5s
+cmdenv-express-mode = false
+cmdenv-event-banners = false
+*.gnb.cellularNic.mac.cmdenv-log-level = info
+**.cmdenv-log-level = off
+output-scalar-file = results.sca
+**.scalar-recording = true
+*.ue[0].app[0].cbrReceivedBytes.result-recording-modes = sum
+*.ue[*].numApps = 1
+*.server.numApps = 1
+*.server.app[0].typename = "CbrSender"
+*.server.app[0].destAddress = "ue[0]"
+*.server.app[0].destPort = 3000
+*.server.app[0].localPort = 3088
+*.server.app[0].packetSize = 1400B
+*.server.app[0].samplingTime = 0.0002s
+*.server.app[0].startTime = 0.01s
+*.ue[0].app[0].typename = "CbrReceiver"
+*.ue[0].app[0].localPort = 3000
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.gnb.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.gnb.mobility.initialX = 0m
+*.gnb.mobility.initialY = 0m
+*.gnb.mobility.initialZ = 600km
+*.ue[*].mobility.initialX = 20km
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 0m
+**.mobility.constraintAreaMaxX = 2000km
+**.mobility.constraintAreaMaxY = 2000km
+**.mobility.constraintAreaMaxZ = 1000km
+**.shadowing = false
+**.fading = false
+**.antennaGainSatellite = 30dBi
+**.antennaGainUeSatellite = 0dBi
+**.ueTxPower = 26dBm
+**.eNodeBTxPower = 46dBm
+include ../../lib/defaults.ini
+
+%not-contains: stdout
+no available process for this MAC PDU
+
+%postrun-command: python3 -c 'import pathlib; rows=[s.split() for s in pathlib.Path("results.sca").read_text().splitlines()]; values=[float(r[-1]) for r in rows if len(r)==4 and r[0]=="scalar" and r[2]=="cbrReceivedBytes:sum"]; assert len(values)==1 and values[0]>745000, values; print("NR NTN downlink delivery PASS")' > verdict.txt

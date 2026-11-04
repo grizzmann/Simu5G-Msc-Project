@@ -75,6 +75,7 @@ void LteSchedulerEnb::initialize(int stage)
         allocator_ = new LteAllocationModule(mac_, direction_);
 
     initializeAllocator();
+    initializeCarrierStatistics();
 
     WATCH(direction_);
     WATCH(resourceBlocks_);
@@ -306,12 +307,23 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
             queueLength += mirror->getQueueOccupancy();
     }
 
+    // NR-SO DL connections carry every SDU (or segment) in its own RLC PDU with a
+    // segment-state dependent header, so a single fixed header allowance under-sizes
+    // the grant: e.g. a continuation segment needs MAC 2 + RLC 4 bytes, and each further
+    // queued SDU 1 more byte. The shortfall left the tail of an SDU in the RLC while
+    // queueLength reached 0 and the connection was deactivated -- until the next SDU's
+    // arrival reactivated it, delaying every SDU by one inter-arrival time.
+    bool soDl = (dir == DL) && mac_->getLogicalChannelConfig(cid).soFraming;
+
     bool stop = false;
     unsigned int toServe = 0;
     for ( ; cw < numCodewords; ++cw) {
         EV << "LteSchedulerEnb::grant @@@@@ CODEWORD " << cw << " @@@@@" << endl;
 
-        queueLength += MAC_HEADER + RLC_HEADER_UM;  // TODO RLC may be either UM or AM
+        if (soDl)
+            queueLength = soDlQueueDemand(cid, conn);  // the virtual buffer is drained per codeword
+        else
+            queueLength += MAC_HEADER + RLC_HEADER_UM;  // TODO RLC may be either UM or AM
         toServe = (queueLength <= bytes) ? queueLength : bytes; // do not serve more bytes than the maximum number of bytes requested
         EV << "LteSchedulerEnb::scheduleGrant bytes to be allocated: " << toServe << endl;
 
@@ -539,6 +551,23 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
     EV << "LteSchedulerEnb::grant --------------------::[  END GRANT  ]::--------------------" << endl;
 
     return totalAllocatedBytes;
+}
+
+unsigned int LteSchedulerEnb::soDlQueueDemand(MacCid cid, const LteMacBuffer *conn) const
+{
+    const LogicalChannelConfig& lc = mac_->getLogicalChannelConfig(cid);
+    auto it = soFrontIsContinuation_.find(cid);
+    bool continuation = (it != soFrontIsContinuation_.end()) && it->second;
+    unsigned int demand = MAC_HEADER;  // one MAC header for the TB
+    for (const PacketInfo& pkt : *conn->getPacketlist()) {
+        // only the head SDU can be partly sent; the others go whole, in their own PDU
+        unsigned int rlcHdr = (lc.rlcMode == AM)
+                ? nrAmHeaderBytes(continuation ? NRUM_CONTINUATION : NRUM_FIRST, lc.snFieldLength)
+                : nrUmHeaderBytes(continuation ? NRUM_CONTINUATION : NRUM_COMPLETE, lc.snFieldLength);
+        demand += pkt.first + rlcHdr;
+        continuation = false;
+    }
+    return demand;
 }
 
 unsigned int LteSchedulerEnb::scheduleGrantBackground(MacCid bgCid, unsigned int bytes, bool& terminate, bool& active, bool& eligible, GHz carrierFrequency, BandLimitVector *bandLim, Remote antenna, bool limitBl)
@@ -965,8 +994,55 @@ LteScheduler *LteSchedulerEnb::getScheduler(SchedDiscipline discipline)
     }
 }
 
+void LteSchedulerEnb::initializeCarrierStatistics()
+{
+    carrierStatInterval_ = mac_->par("servedBlocksDlPerCarrierInterval");
+    if (direction_ != DL || carrierStatInterval_ <= SIMTIME_ZERO)
+        return;
+    cProperty *statisticTemplate = mac_->getProperties()->get("statisticTemplate", "servedBlocksDlPerCarrier");
+    if (statisticTemplate == nullptr)
+        throw cRuntimeError("LteSchedulerEnb: statistic template servedBlocksDlPerCarrier not found");
+    for (auto *scheduler : scheduler_) {
+        GHz frequency = scheduler->getCarrierFrequency();
+        // statistic name: servedBlocksDl_<carrier frequency in MHz>MHz
+        std::string name = "servedBlocksDl_" + std::to_string(std::lround(frequency.get() * 1000)) + "MHz";
+        simsignal_t signal = registerSignal(name.c_str());
+        getEnvir()->addResultRecorders(mac_, signal, name.c_str(), statisticTemplate);
+        carrierStatFrequency_.push_back(frequency);
+        carrierStatSignal_.push_back(signal);
+        carrierStatBlocks_.push_back(0);
+    }
+    carrierStatNext_ = simTime() + carrierStatInterval_;
+}
+
+void LteSchedulerEnb::carrierBlockStatistics(bool sleep)
+{
+    if (carrierStatSignal_.empty())
+        return;
+    if (!sleep) {
+        CellInfo *cellInfo = mac_->getCellInfo();
+        for (size_t i = 0; i < carrierStatFrequency_.size(); i++) {
+            unsigned int first = cellInfo->getCarrierStartingBand(carrierStatFrequency_[i]);
+            unsigned int last = cellInfo->getCarrierLastBand(carrierStatFrequency_[i]);
+            for (unsigned int b = first; b <= last; b++)
+                carrierStatBlocks_[i] += allocator_->getAllocatedBlocks(MAIN_PLANE, MACRO, b);
+        }
+    }
+    carrierStatSlots_++;
+    if (simTime() >= carrierStatNext_) {
+        for (size_t i = 0; i < carrierStatSignal_.size(); i++) {
+            mac_->emit(carrierStatSignal_[i], carrierStatBlocks_[i] / carrierStatSlots_);
+            carrierStatBlocks_[i] = 0;
+        }
+        carrierStatSlots_ = 0;
+        while (carrierStatNext_ <= simTime())
+            carrierStatNext_ += carrierStatInterval_;
+    }
+}
+
 void LteSchedulerEnb::resourceBlockStatistics(bool sleep)
 {
+    carrierBlockStatistics(sleep);
     if (sleep) {
         if (direction_ == DL)
             mac_->emit(avgServedBlocksDlSignal_, (long)0);

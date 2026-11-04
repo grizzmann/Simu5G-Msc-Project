@@ -33,6 +33,13 @@ bool LteSchedulerEnbDl::checkEligibility(MacNodeId id, Codeword& cw, GHz carrier
         LteHarqBufferTx *dlHarq = harqTxBuff->at(id);
         UnitList freeUnits = dlHarq->firstAvailable();
 
+        // every process still holds a PDU of this user (awaiting feedback or a
+        // retransmission, which rtxschedule() grants): a new transmission would have
+        // no process to go into, and macPduMake() would discard the MAC PDU built for
+        // it -- and with it the RLC data already carved out for the grant
+        if (freeUnits.first == HARQ_NONE)
+            return false;
+
         if (freeUnits.first != HARQ_NONE) {
             if (freeUnits.second.empty())
                 // there is a process currently selected for user <id>, but all of its codewords have already been used.
@@ -109,6 +116,9 @@ unsigned int LteSchedulerEnbDl::schedulePerAcidRtx(MacNodeId nodeId, GHz carrier
     std::vector<unsigned int> assignedBlocks;
     // bytes which blocks from the preceding vector are supposed to satisfy
     std::vector<unsigned int> assignedBytes;
+    // position in bandLim of the band each of the preceding entries refers to (bands
+    // skipped by the limits have no entry, so this differs from the entry's index)
+    std::vector<unsigned int> assignedBandIndex;
 
     HarqTxBuffers *harqTxBuff = mac_->getHarqTxBuffers(carrierFrequency);
     if (harqTxBuff == nullptr)
@@ -180,6 +190,7 @@ unsigned int LteSchedulerEnbDl::schedulePerAcidRtx(MacNodeId nodeId, GHz carrier
             // assign only on the first codeword
             assignedBlocks.push_back(blocks);
             assignedBytes.push_back(allocation);
+            assignedBandIndex.push_back(i);
         }
 
         if (bytes == 0)
@@ -196,12 +207,13 @@ unsigned int LteSchedulerEnbDl::schedulePerAcidRtx(MacNodeId nodeId, GHz carrier
     size = assignedBlocks.size();
     // For each LB with assigned blocks
     for (unsigned int i = 0; i < size; ++i) {
+        BandLimit& assigned = bandLim->at(assignedBandIndex.at(i));
         if (allocatedCw == 0) {
             // allocate the blocks
-            allocator_->addBlocks(antenna, bandLim->at(i).band_, nodeId, assignedBlocks.at(i), assignedBytes.at(i));
+            allocator_->addBlocks(antenna, assigned.band_, nodeId, assignedBlocks.at(i), assignedBytes.at(i));
         }
         // store the amount
-        bandLim->at(i).limit_.at(remappedCw) = assignedBytes.at(i);
+        assigned.limit_.at(remappedCw) = assignedBytes.at(i);
     }
 
     UnitList signal;
@@ -246,6 +258,13 @@ bool LteSchedulerEnbDl::rtxschedule(GHz carrierFrequency, BandLimitVector *bandL
     // retrieving reference to HARQ entities
     HarqTxBuffers *harqQueues = mac_->getHarqTxBuffers(carrierFrequency);
     if (harqQueues != nullptr) {
+        // The caller's mask confines the retransmissions to this carrier's bands
+        // (nullptr: every band of the cell). Each retransmission gets a fresh copy of
+        // it, restricted to the UE's usable bands, so that neither the carrier mask
+        // nor one UE's restrictions are lost or leak to another UE; the shared
+        // allocator tracks the occupied resources.
+        const BandLimitVector *carrierBandLim = bandLim;
+        BandLimitVector rtxBandLim;
         std::vector<BandLimit> usableBands;
 
         // examination of HARQ process in rtx status, adding them to scheduling list
@@ -289,10 +308,23 @@ bool LteSchedulerEnbDl::rtxschedule(GHz carrierFrequency, BandLimitVector *bandL
 
                     EV << NOW << " LteSchedulerEnbDl::rtxschedule detected RTX Acid: " << process << endl;
 
-                    // Get the bandLimit for the current user
+                    // Get the bandLimit for the current user, combined with the carrier's
                     bool ret = getBandLimit(&usableBands, nodeId);
-                    if (ret)
-                        bandLim = &usableBands;                                                   // TODO fix this, must be combined with the band limit of the carrier
+                    if (carrierBandLim != nullptr) {
+                        rtxBandLim = *carrierBandLim;
+                        if (ret) {
+                            std::set<Band> usable;
+                            for (const auto& elem : usableBands)
+                                if (!elem.limit_.empty() && elem.limit_.at(0) != -2)
+                                    usable.insert(elem.band_);
+                            for (auto& elem : rtxBandLim)
+                                if (usable.find(elem.band_) == usable.end())
+                                    std::fill(elem.limit_.begin(), elem.limit_.end(), -2);
+                        }
+                        bandLim = &rtxBandLim;
+                    }
+                    else if (ret)
+                        bandLim = &usableBands;
                     else
                         bandLim = nullptr;
 
