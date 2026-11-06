@@ -558,16 +558,21 @@ unsigned int LteSchedulerEnb::soDlQueueDemand(MacCid cid, const LteMacBuffer *co
     const LogicalChannelConfig& lc = mac_->getLogicalChannelConfig(cid);
     auto it = soFrontIsContinuation_.find(cid);
     bool continuation = (it != soFrontIsContinuation_.end()) && it->second;
-    unsigned int demand = MAC_HEADER;  // one MAC header for the TB
-    for (const PacketInfo& pkt : *conn->getPacketlist()) {
-        // only the head SDU can be partly sent; the others go whole, in their own PDU
-        unsigned int rlcHdr = (lc.rlcMode == AM)
-                ? nrAmHeaderBytes(continuation ? NRUM_CONTINUATION : NRUM_FIRST, lc.snFieldLength)
-                : nrUmHeaderBytes(continuation ? NRUM_CONTINUATION : NRUM_COMPLETE, lc.snFieldLength);
-        demand += pkt.first + rlcHdr;
-        continuation = false;
+    unsigned int sdus = conn->getQueueLength();
+    if (sdus == 0)
+        return MAC_HEADER;
+    // only the head SDU can be partly sent; the others go whole, in their own PDU
+    unsigned int headHdr, otherHdr;
+    if (lc.rlcMode == AM) {
+        headHdr = nrAmHeaderBytes(continuation ? NRUM_CONTINUATION : NRUM_FIRST, lc.snFieldLength);
+        otherHdr = nrAmHeaderBytes(NRUM_FIRST, lc.snFieldLength);
     }
-    return demand;
+    else {
+        headHdr = nrUmHeaderBytes(continuation ? NRUM_CONTINUATION : NRUM_COMPLETE, lc.snFieldLength);
+        otherHdr = nrUmHeaderBytes(NRUM_COMPLETE, lc.snFieldLength);
+    }
+    // one MAC header for the TB, every SDU's payload (the buffer's byte total) and headers
+    return MAC_HEADER + conn->getQueueOccupancy() + headHdr + (sdus - 1) * otherHdr;
 }
 
 unsigned int LteSchedulerEnb::scheduleGrantBackground(MacCid bgCid, unsigned int bytes, bool& terminate, bool& active, bool& eligible, GHz carrierFrequency, BandLimitVector *bandLim, Remote antenna, bool limitBl)
@@ -1011,8 +1016,75 @@ void LteSchedulerEnb::initializeCarrierStatistics()
         carrierStatFrequency_.push_back(frequency);
         carrierStatSignal_.push_back(signal);
         carrierStatBlocks_.push_back(0);
+
+        // the further per-carrier statistics: <name>_<carrier frequency in MHz>MHz
+        std::string suffix = "_" + std::to_string(std::lround(frequency.get() * 1000)) + "MHz";
+        static const char *sampleNames[CARRIER_NUM_SAMPLES] = { "dlConnectedUes", "dlActiveUes", "dlBacklogBytes" };
+        static const char *sampleTemplates[CARRIER_NUM_SAMPLES] = { "dlUesPerCarrier", "dlUesPerCarrier", "dlBacklogPerCarrier" };
+        static const char *counterNames[CARRIER_NUM_COUNTERS] = { "dlOfferedBytes", "dlAckedBytes", "dlHarqDropBytes",
+                                                                  "dlBufferDropBytes", "dlReleaseDropBytes", "dlReleaseHarqBytes" };
+        std::array<simsignal_t, CARRIER_NUM_SAMPLES> sampleSignals;
+        for (int k = 0; k < CARRIER_NUM_SAMPLES; k++)
+            sampleSignals[k] = registerCarrierStatistic(sampleNames[k] + suffix, sampleTemplates[k]);
+        std::array<simsignal_t, CARRIER_NUM_COUNTERS> counterSignals;
+        for (int k = 0; k < CARRIER_NUM_COUNTERS; k++)
+            counterSignals[k] = registerCarrierStatistic(counterNames[k] + suffix, "dlBytesPerCarrier");
+        carrierSampleSignal_.push_back(sampleSignals);
+        carrierSampleSum_.push_back({});
+        carrierCounterSignal_.push_back(counterSignals);
+        carrierCounterSum_.push_back({});
     }
     carrierStatNext_ = simTime() + carrierStatInterval_;
+}
+
+simsignal_t LteSchedulerEnb::registerCarrierStatistic(const std::string& name, const char *templateName)
+{
+    cProperty *statisticTemplate = mac_->getProperties()->get("statisticTemplate", templateName);
+    if (statisticTemplate == nullptr)
+        throw cRuntimeError("LteSchedulerEnb: statistic template %s not found", templateName);
+    simsignal_t signal = registerSignal(name.c_str());
+    getEnvir()->addResultRecorders(mac_, signal, name.c_str(), statisticTemplate);
+    return signal;
+}
+
+int LteSchedulerEnb::carrierStatIndex(MacNodeId ueId)
+{
+    int index = -1;
+    for (size_t i = 0; i < carrierStatFrequency_.size(); i++) {
+        const UeSet& ues = binder_->getCarrierUeSet(carrierStatFrequency_[i]);
+        if (ues.find(ueId) != ues.end()) {
+            if (index >= 0)
+                return -1; // enabled on several carriers of this cell: not attributed
+            index = i;
+        }
+    }
+    return index;
+}
+
+int LteSchedulerEnb::carrierStatIndex(GHz carrierFrequency)
+{
+    for (size_t i = 0; i < carrierStatFrequency_.size(); i++)
+        if (carrierStatFrequency_[i] == carrierFrequency)
+            return i;
+    return -1;
+}
+
+void LteSchedulerEnb::countCarrierBytes(CarrierCounter counter, MacNodeId ueId, double bytes)
+{
+    if (carrierCounterSum_.empty())
+        return;
+    int i = carrierStatIndex(ueId);
+    if (i >= 0)
+        carrierCounterSum_[i][counter] += bytes;
+}
+
+void LteSchedulerEnb::countCarrierBytes(CarrierCounter counter, GHz carrierFrequency, double bytes)
+{
+    if (carrierCounterSum_.empty())
+        return;
+    int i = carrierStatIndex(carrierFrequency);
+    if (i >= 0)
+        carrierCounterSum_[i][counter] += bytes;
 }
 
 void LteSchedulerEnb::carrierBlockStatistics(bool sleep)
@@ -1028,11 +1100,29 @@ void LteSchedulerEnb::carrierBlockStatistics(bool sleep)
                 carrierStatBlocks_[i] += allocator_->getAllocatedBlocks(MAIN_PLANE, MACRO, b);
         }
     }
+    // per-UE DL backlog of this slot, sampled whether or not the cell schedules
+    mac_->getDlBacklogPerUe(carrierStatBacklog_);
+    for (const auto& [ueId, bytes] : carrierStatBacklog_) {
+        int i = carrierStatIndex(ueId);
+        if (i < 0)
+            continue;
+        carrierSampleSum_[i][CARRIER_CONNECTED_UES] += 1;
+        carrierSampleSum_[i][CARRIER_ACTIVE_UES] += bytes > 0 ? 1 : 0;
+        carrierSampleSum_[i][CARRIER_BACKLOG_BYTES] += bytes;
+    }
     carrierStatSlots_++;
     if (simTime() >= carrierStatNext_) {
         for (size_t i = 0; i < carrierStatSignal_.size(); i++) {
             mac_->emit(carrierStatSignal_[i], carrierStatBlocks_[i] / carrierStatSlots_);
             carrierStatBlocks_[i] = 0;
+            for (int k = 0; k < CARRIER_NUM_SAMPLES; k++) {
+                mac_->emit(carrierSampleSignal_[i][k], carrierSampleSum_[i][k] / carrierStatSlots_);
+                carrierSampleSum_[i][k] = 0;
+            }
+            for (int k = 0; k < CARRIER_NUM_COUNTERS; k++) {
+                mac_->emit(carrierCounterSignal_[i][k], carrierCounterSum_[i][k]);
+                carrierCounterSum_[i][k] = 0;
+            }
         }
         carrierStatSlots_ = 0;
         while (carrierStatNext_ <= simTime())

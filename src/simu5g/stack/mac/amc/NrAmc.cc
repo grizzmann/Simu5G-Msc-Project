@@ -102,7 +102,7 @@ unsigned int NrAmc::computeTbsFromNinfo(double nInfo, double coderate)
     return tbs;
 }
 
-unsigned int NrAmc::computeCodewordTbs(UserTxParams *info, Codeword cw, Direction dir, unsigned int numRe)
+unsigned int NrAmc::computeCodewordTbs(const UserTxParams *info, Codeword cw, Direction dir, unsigned int numRe)
 {
     std::vector<unsigned char> layers = info->getLayers();
     NrMcsElem mcsElem = getMcsElemPerCqi(info->readCqiVector().at(cw), dir);
@@ -141,7 +141,9 @@ unsigned int NrAmc::computeBitsOnNRbs(MacNodeId id, Band b, unsigned int blocks,
     unsigned int numRe = getResourceElements(blocks, getSymbolsPerSlot(carrierFrequency, dir));
 
     // Acquiring current user scheduling information
-    UserTxParams info = computeTxParams(id, dir, carrierFrequency);
+    // read in place: a copy (with its band and antenna sets) per call cost most of an
+    // overloaded run, the scheduler asking for every backlogged UE on every band each slot
+    const UserTxParams& info = computeTxParams(id, dir, carrierFrequency);
 
     unsigned int bits = 0;
     unsigned int codewords = info.getLayers().size();
@@ -177,7 +179,9 @@ unsigned int NrAmc::computeBitsOnNRbs(MacNodeId id, Band b, Codeword cw, unsigne
     unsigned int numRe = getResourceElements(blocks, getSymbolsPerSlot(carrierFrequency, dir));
 
     // Acquiring current user scheduling information
-    UserTxParams info = computeTxParams(id, dir, carrierFrequency);
+    // read in place: a copy (with its band and antenna sets) per call cost most of an
+    // overloaded run, the scheduler asking for every backlogged UE on every band each slot
+    const UserTxParams& info = computeTxParams(id, dir, carrierFrequency);
 
     // if CQI == 0 the UE is out of range, thus return 0
     if (info.readCqiVector().at(cw) == 0) {

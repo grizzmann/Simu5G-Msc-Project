@@ -271,6 +271,13 @@ class LteMacEnb : public LteMacBase
      */
     void deleteQueues(MacNodeId nodeId) override;
 
+    /// Per UE with a DL connection in this cell: its DL backlog (virtual buffer) in bytes
+    void getDlBacklogPerUe(std::map<MacNodeId, unsigned int>& backlog) const;
+
+    // count acknowledged / discarded DL MAC PDUs in the per-carrier statistics
+    void harqAckToFlowObserver(const inet::Packet *macPdu) override;
+    void discardMacPdu(const inet::Packet *macPdu) override;
+
     /**
      * Getter for AMC module.
      */
