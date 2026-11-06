@@ -13,6 +13,9 @@
 #ifndef _LTE_LTESCHEDULERENB_H_
 #define _LTE_LTESCHEDULERENB_H_
 
+#include <array>
+#include <map>
+
 #include "simu5g/common/LteCommon.h"
 #include "simu5g/stack/mac/buffer/harq/LteHarqBufferTx.h"
 #include "simu5g/stack/mac/allocator/LteAllocatorUtils.h"
@@ -63,6 +66,18 @@ class LteSchedulerEnb : public cSimpleModule
     // uplink schedulers; it holds an LteSchedulerEnb* and touches exactly three
     // protected members: mac_, applyAllowedBandLimits() and allocateRtxBytes().
     friend class D2dRtxScheduling;
+
+  public:
+    /// Byte counters of the per-carrier DL statistics (servedBlocksDlPerCarrierInterval > 0)
+    enum CarrierCounter {
+        CARRIER_OFFERED,        // SDU bytes entering the cell's DL RLC buffers
+        CARRIER_ACKED,          // MAC PDU bytes acknowledged by H-ARQ
+        CARRIER_HARQ_DROP,      // MAC PDU bytes discarded after the last H-ARQ retransmission
+        CARRIER_BUFFER_DROP,    // MAC SDU bytes dropped at a full MAC queue
+        CARRIER_RELEASE_DROP,   // DL backlog (RLC buffer) bytes discarded when the cell releases a UE
+        CARRIER_RELEASE_HARQ,   // MAC PDU bytes still unacknowledged in H-ARQ when the cell releases a UE
+        CARRIER_NUM_COUNTERS
+    };
 
   protected:
 
@@ -119,7 +134,10 @@ class LteSchedulerEnb : public cSimpleModule
 
     // NR-SO DL: bytes needed to drain the whole virtual buffer of cid -- one MAC header
     // plus, for every queued SDU, its payload and its own RLC header, sized as the grant
-    // drain in scheduleGrant() and the RLC TX size them.
+    // drain in scheduleGrant() and the RLC TX size them. Computed in constant time: only
+    // the head SDU's header depends on its segment state, every other SDU's is the same,
+    // and the virtual buffer keeps its byte total (walking an overloaded queue of 10^5
+    // SDUs on every grant made overload runs take hours).
     unsigned int soDlQueueDemand(MacCid cid, const LteMacBuffer *conn) const;
 
     // Codeword list
@@ -151,6 +169,21 @@ class LteSchedulerEnb : public cSimpleModule
     void initializeCarrierStatistics();
     void carrierBlockStatistics(bool sleep);
 
+    // Further per-carrier DL statistics of this cell, on the same interval: per-slot
+    // samples averaged over the interval (UEs with a DL connection, UEs with DL backlog,
+    // DL backlog bytes) and byte counts summed over the interval (see CarrierCounter).
+    // UEs and their bytes are attributed to the one carrier the binder enables the UE
+    // on; a UE enabled on several (or none) of this cell's carriers is not attributed.
+    enum CarrierSample { CARRIER_CONNECTED_UES, CARRIER_ACTIVE_UES, CARRIER_BACKLOG_BYTES, CARRIER_NUM_SAMPLES };
+    std::vector<std::array<simsignal_t, CARRIER_NUM_SAMPLES>> carrierSampleSignal_;
+    std::vector<std::array<double, CARRIER_NUM_SAMPLES>> carrierSampleSum_;
+    std::vector<std::array<simsignal_t, CARRIER_NUM_COUNTERS>> carrierCounterSignal_;
+    std::vector<std::array<double, CARRIER_NUM_COUNTERS>> carrierCounterSum_;
+    std::map<MacNodeId, unsigned int> carrierStatBacklog_; // scratch: per-UE DL backlog of one slot
+    simsignal_t registerCarrierStatistic(const std::string& name, const char *templateName);
+    int carrierStatIndex(MacNodeId ueId);
+    int carrierStatIndex(GHz carrierFrequency);
+
     // pre-made BandLimit structure used when no band limit is given to the scheduler
     std::vector<BandLimit> emptyBandLim_;
 
@@ -158,6 +191,10 @@ class LteSchedulerEnb : public cSimpleModule
     double utilization_ = 0; // it records the utilization in the last TTI
 
   public:
+
+    /// Adds bytes to a counter of the UE's carrier, or of the given carrier; no-op when disabled
+    void countCarrierBytes(CarrierCounter counter, MacNodeId ueId, double bytes);
+    void countCarrierBytes(CarrierCounter counter, GHz carrierFrequency, double bytes);
 
     /**
      * Default constructor.

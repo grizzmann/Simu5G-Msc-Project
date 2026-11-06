@@ -240,3 +240,11 @@ want of a process. The pre-fix library discards 245 PDUs and delivers 707000
 bytes, under the test's 745000-byte bound.
 
     ./runtest NrNtnDlHarq.test
+
+MacCarrierStatistics.test checks the gNB MAC's per-carrier DL statistics
+(servedBlocksDlPerCarrierInterval > 0): with one UE and a DL CBR flow below
+capacity on one carrier, the UE counts as connected, the bytes offered to the
+DL buffers and acknowledged by H-ARQ agree with the application bytes received
+(plus headers), and no drop is counted.
+
+    ./runtest MacCarrierStatistics.test

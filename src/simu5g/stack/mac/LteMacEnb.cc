@@ -93,9 +93,51 @@ SchedDiscipline LteMacEnb::getSchedDiscipline(Direction dir)
     }
 }
 
+void LteMacEnb::getDlBacklogPerUe(std::map<MacNodeId, unsigned int>& backlog) const
+{
+    backlog.clear();
+    for (const auto& [cid, connInfo] : connDescOut_)
+        backlog[cid.getNodeId()] += connInfo.buffer->getQueueOccupancy();
+}
+
+void LteMacEnb::harqAckToFlowObserver(const inet::Packet *macPdu)
+{
+    LteMacBase::harqAckToFlowObserver(macPdu);
+    auto lteInfo = macPdu->getTag<UserControlInfo>();
+    if (lteInfo->getDirection() == DL)
+        enbSchedulerDl_->countCarrierBytes(LteSchedulerEnb::CARRIER_ACKED, lteInfo->getCarrierFrequency(), macPdu->getByteLength());
+}
+
+void LteMacEnb::discardMacPdu(const inet::Packet *macPdu)
+{
+    LteMacBase::discardMacPdu(macPdu);
+    auto lteInfo = macPdu->getTag<UserControlInfo>();
+    if (lteInfo->getDirection() == DL)
+        enbSchedulerDl_->countCarrierBytes(LteSchedulerEnb::CARRIER_HARQ_DROP, lteInfo->getCarrierFrequency(), macPdu->getByteLength());
+}
+
 void LteMacEnb::deleteQueues(MacNodeId nodeId)
 {
     Enter_Method_Silent();
+
+    // per-carrier statistics: the DL data this cell discards by releasing the UE --
+    // its RLC backlog (mirrored by the virtual buffers) and its unacknowledged H-ARQ PDUs
+    double backlogBytes = 0;
+    for (const auto& [cid, connInfo] : connDescOut_)
+        if (cid.getNodeId() == nodeId)
+            backlogBytes += connInfo.buffer->getQueueOccupancy();
+    enbSchedulerDl_->countCarrierBytes(LteSchedulerEnb::CARRIER_RELEASE_DROP, nodeId, backlogBytes);
+    for (auto& [carrierFrequency, harqBuffers] : harqTxBuffers_) {
+        auto hit = harqBuffers.find(nodeId);
+        if (hit == harqBuffers.end())
+            continue;
+        double harqBytes = 0;
+        for (auto *process : *hit->second->getHarqProcesses())
+            for (Codeword cw = 0; cw < process->getNumHarqUnits(); cw++)
+                if (!process->isUnitEmpty(cw))
+                    harqBytes += process->getPduLength(cw);
+        enbSchedulerDl_->countCarrierBytes(LteSchedulerEnb::CARRIER_RELEASE_HARQ, carrierFrequency, harqBytes);
+    }
 
     LteMacBase::deleteQueues(nodeId);
 
@@ -703,6 +745,8 @@ bool LteMacEnb::bufferizePacket(cPacket *cpkt)
         auto pdcpTag = pkt->getTag<PdcpTrackingTag>();
         PacketInfo vpkt(pdcpTag->getOriginalPacketLength(), pkt->getTimestamp());
         vqueue->pushBack(vpkt);
+        if (lteInfo->getDirection() == DL)
+            enbSchedulerDl_->countCarrierBytes(LteSchedulerEnb::CARRIER_OFFERED, cid.getNodeId(), pdcpTag->getOriginalPacketLength());
 
         delete pkt;
         return true; // this is only a new packet indication - only buffered in virtual queue
@@ -721,6 +765,8 @@ bool LteMacEnb::bufferizePacket(cPacket *cpkt)
         EV << "LteMacBuffers : queue" << cid << " is full - cannot buffer packet " << pkt->getId() << "\n";
 
         totalOverflowedBytes_ += pkt->getByteLength();
+        if (lteInfo->getDirection() == DL)
+            enbSchedulerDl_->countCarrierBytes(LteSchedulerEnb::CARRIER_BUFFER_DROP, cid.getNodeId(), pkt->getByteLength());
 
         double sample = (double)totalOverflowedBytes_ / (NOW - getSimulation()->getWarmupPeriod());
         // eNB connections carry only DL/UL traffic; the D2D direction occurs solely on UE-side connections

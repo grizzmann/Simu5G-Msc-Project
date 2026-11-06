@@ -104,6 +104,34 @@ module LteMacEnb extends LteMacBase
         double servedBlocksDlPerCarrierInterval @unit(s) = default(0s);
         @signal[servedBlocksDl_*MHz](type=double);
         @statisticTemplate[servedBlocksDlPerCarrier](title="Allocated DL resource blocks per scheduling slot on one carrier, averaged over servedBlocksDlPerCarrierInterval"; unit="blocks"; record=mean,vector);
+        // On the same interval, further per-carrier DL statistics of this cell. UEs (and
+        // their bytes) count on the one carrier the binder enables them on; UEs enabled on
+        // several of the cell's carriers are not counted. Per-slot samples averaged over
+        // the interval:
+        //   dlConnectedUes_<f>MHz  UEs with a DL connection in this cell (an on-demand
+        //                          bearer has one from the UE's first DL packet here
+        //                          until the cell releases the UE)
+        //   dlActiveUes_<f>MHz     of those, UEs with DL backlog
+        //   dlBacklogBytes_<f>MHz  their DL backlog (MAC virtual buffers, mirroring RLC)
+        // Bytes in the interval:
+        //   dlOfferedBytes_<f>MHz      PDCP PDU bytes entering the DL RLC buffers
+        //   dlAckedBytes_<f>MHz        MAC PDU bytes acknowledged by H-ARQ (incl. MAC/RLC headers)
+        //   dlHarqDropBytes_<f>MHz     MAC PDU bytes discarded after the last H-ARQ retransmission
+        //   dlBufferDropBytes_<f>MHz   bytes dropped at a full MAC queue
+        //   dlReleaseDropBytes_<f>MHz  DL backlog discarded when the cell releases a UE (handover, detach)
+        //   dlReleaseHarqBytes_<f>MHz  MAC PDU bytes unacknowledged in H-ARQ at that release
+        @signal[dlConnectedUes_*MHz](type=double);
+        @signal[dlActiveUes_*MHz](type=double);
+        @signal[dlBacklogBytes_*MHz](type=double);
+        @signal[dlOfferedBytes_*MHz](type=double);
+        @signal[dlAckedBytes_*MHz](type=double);
+        @signal[dlHarqDropBytes_*MHz](type=double);
+        @signal[dlBufferDropBytes_*MHz](type=double);
+        @signal[dlReleaseDropBytes_*MHz](type=double);
+        @signal[dlReleaseHarqBytes_*MHz](type=double);
+        @statisticTemplate[dlUesPerCarrier](title="UEs on one carrier of this cell, averaged over the scheduling slots of servedBlocksDlPerCarrierInterval"; unit="UEs"; record=mean,vector);
+        @statisticTemplate[dlBacklogPerCarrier](title="DL backlog on one carrier of this cell, averaged over the scheduling slots of servedBlocksDlPerCarrierInterval"; unit="B"; record=mean,max,vector);
+        @statisticTemplate[dlBytesPerCarrier](title="DL bytes on one carrier of this cell per servedBlocksDlPerCarrierInterval"; unit="B"; record=sum,vector);
 
     submodules:
         amc: <amcType> like ILteAmc {

@@ -31,7 +31,7 @@ class NrAmc : public LteAmc
     virtual unsigned int getResourceElements(unsigned int blocks, unsigned int symbolsPerSlot);
     virtual unsigned int computeTbsFromNinfo(double nInfo, double coderate);
 
-    virtual unsigned int computeCodewordTbs(UserTxParams *info, Codeword cw, Direction dir, unsigned int numRe);
+    virtual unsigned int computeCodewordTbs(const UserTxParams *info, Codeword cw, Direction dir, unsigned int numRe);
 
   protected:
     // NR MCS-table routing seam: the base services DL/UL directly and routes
