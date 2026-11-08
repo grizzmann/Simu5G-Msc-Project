@@ -264,6 +264,13 @@ void LteMacEnb::macSduRequest()
             MacCid destCid = item.first.first;
             MacNodeId destId = destCid.getNodeId();
 
+            // NR-SO: the grant was too small for even one RLC PDU, so no SDU was planned.
+            // Requesting anyway can make the RLC carve a segment that macPduMake (which pops
+            // only the planned SDUs) leaves in the queue, where it offsets the count of the
+            // next grant. LTE-FI always plans at least one SDU for a grant.
+            if (item.second == 0)
+                continue;
+
             // for each band, count the number of bytes allocated for this UE (should be by CID)
             unsigned int allocatedBytes = 0;
             int numBands = cellInfo_->getNumBands();
@@ -802,8 +809,28 @@ void LteMacEnb::handleUpperMessage(cPacket *pktAux)
     MacCid cid = MacCid(lteInfo->getDestId(), drbIdToLcid(lteInfo->getDrbId()));
 
     bool isLteRlcPduNewData = (pkt->findTag<LteRlcNewDataTag>() != nullptr);
+    bool isEmptyRlcPdu = !isLteRlcPduNewData && pkt->getBitLength() <= 1;
 
     bool packetIsBuffered = bufferizePacket(pkt);  // will buffer (or destroy if the queue is full)
+
+    if (isEmptyRlcPdu) {
+        // NR-SO: the RLC could not fill one of the planned PDUs. No PDU will come for this
+        // request, so build the MAC PDU from those that do arrive; waiting for it would
+        // leave them in the queue, where they offset the count of the next grant.
+        auto soIt = soExpectedSdus_.find(cid);
+        if (soIt != soExpectedSdus_.end()) {
+            for (auto& [carrierFreq, scheduleList] : *scheduleListDl_)
+                for (auto& it : scheduleList)
+                    if (it.first.first == cid && it.second > 0)
+                        it.second--;
+            if (--soIt->second == 0)
+                soExpectedSdus_.erase(soIt);
+            else if (connDescOut_[cid].queue->getQueueLength() >= (int)soIt->second) {
+                soExpectedSdus_.erase(soIt);
+                macPduMake(cid);
+            }
+        }
+    }
 
     if (!isLteRlcPduNewData && packetIsBuffered) {
         // new MAC SDU has been received (was requested by MAC, no need to notify the scheduler)
