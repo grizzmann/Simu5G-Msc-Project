@@ -1,0 +1,285 @@
+%description:
+Per-link H-ARQ process counts across beacon-driven handovers between a
+terrestrial gNB with 16 processes and a 600-km gNB with 32. The UE supports 32.
+At an artificial 1000 m/s it travels outward and returns, handing over from
+ground to satellite and back (the radio setup of MultiCarrierBeacons, one
+carrier). With DL and UL traffic in every serving epoch, every H-ARQ buffer of
+a link, at the UE and at the serving gNB, in both directions, must have the
+serving cell's count: 16, then 32, then 16 again. No handover command is
+injected.
+
+%file: HarqLinkCountHandover.ned
+import inet.networklayer.configurator.ipv4.Ipv4NetworkConfigurator;
+import inet.node.ethernet.Eth10G;
+import inet.node.inet.Router;
+import inet.node.inet.StandardHost;
+import simu5g.common.binder.Binder;
+import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
+import simu5g.nodes.NrUe;
+import simu5g.nodes.Upf;
+import simu5g.nodes.gNodeB;
+import simu5g.world.radio.LteChannelControl;
+
+simple HandoverCountChecker { @class(HandoverCountChecker); }
+network HandoverCountNetwork
+{
+    parameters:
+        **.cellularNic.hasSdap = default(true);
+    submodules:
+        channelControl: LteChannelControl;
+        configurator: Ipv4NetworkConfigurator;
+        binder: Binder;
+        coreControl: CoreControl;
+        bearerConfigurator: BearerConfigurator;
+        carrierAggregation: CarrierAggregation;
+        server: StandardHost;
+        router: Router;
+        upf: Upf;
+        gnb1: gNodeB;
+        gnb2: gNodeB;
+        ue[1]: NrUe;
+        checker: HandoverCountChecker;
+    connections:
+        server.pppg++ <--> Eth10G <--> router.pppg++;
+        router.pppg++ <--> Eth10G <--> upf.dnPppg;
+        upf.pppg++ <--> Eth10G <--> gnb1.ppp;
+        upf.pppg++ <--> Eth10G <--> gnb2.ppp;
+        gnb1.x2++ <--> Eth10G <--> gnb2.x2++;
+}
+
+%file: HarqLinkCountHandover.cc
+#include <iostream>
+#include <set>
+#include <string>
+#include <vector>
+#include "simu5g/stack/mac/LteMacBase.h"
+#include "simu5g/stack/mac/buffer/harq/LteHarqBufferTx.h"
+#include "simu5g/stack/mac/buffer/harq/LteHarqBufferRx.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+
+namespace HarqLinkCountHandover {
+
+class HandoverCountChecker : public cSimpleModule
+{
+    struct Epoch
+    {
+        MacNodeId cell;
+        double start;
+        std::set<std::string> seen;
+    };
+
+    cMessage *scan_ = nullptr;
+    cMessage *check_ = nullptr;
+    LteMacBase *ueMac_ = nullptr;
+    LteMacBase *gnbMac_[2] = {nullptr, nullptr};
+    std::vector<Epoch> epochs_;
+
+    LteMacBase *cellMac(MacNodeId id)
+    {
+        for (auto *mac : gnbMac_)
+            if (mac->getMacNodeId() == id)
+                return mac;
+        throw cRuntimeError("HarqLinkCountHandover: H-ARQ buffer of an unknown cell %d", num(id));
+    }
+
+    void record(MacNodeId cell, const std::string& kind)
+    {
+        if (!epochs_.empty() && epochs_.back().cell == cell)
+            epochs_.back().seen.insert(kind);
+    }
+
+    void requireCount(unsigned int count, LteMacBase *cell, const std::string& what)
+    {
+        if (count != cell->harqProcesses())
+            throw cRuntimeError("HarqLinkCountHandover: %s of the link to %s has %u processes, expected %u",
+                    what.c_str(), cell->getFullPath().c_str(), count, cell->harqProcesses());
+    }
+
+    void scan()
+    {
+        const MacNodeId serving = ueMac_->getMacCellId();
+        if (serving != NODEID_NONE && (epochs_.empty() || epochs_.back().cell != serving))
+            epochs_.push_back({serving, simTime().dbl(), {}});
+
+        // the UE's buffers: each must have the count of the cell at its other end
+        for (auto& [freq, buffers] : *ueMac_->getHarqTxBuffers())
+            for (auto& [id, buffer] : buffers) {
+                requireCount(buffer->getNumProcesses(), cellMac(id), "the UE's TX buffer");
+                record(id, "UE-tx");
+            }
+        for (auto& [freq, buffers] : *ueMac_->getHarqRxBuffers())
+            for (auto& [id, buffer] : buffers) {
+                requireCount(buffer->getProcesses(), cellMac(id), "the UE's RX buffer");
+                record(id, "UE-rx");
+            }
+        // the cells' buffers towards the UE: each must have the cell's own count
+        const MacNodeId ue = ueMac_->getMacNodeId();
+        for (auto *mac : gnbMac_) {
+            for (auto& [freq, buffers] : *mac->getHarqTxBuffers())
+                for (auto& [id, buffer] : buffers)
+                    if (id == ue) {
+                        requireCount(buffer->getNumProcesses(), mac, "the cell's TX buffer");
+                        record(mac->getMacNodeId(), "gNB-tx");
+                    }
+            for (auto& [freq, buffers] : *mac->getHarqRxBuffers())
+                for (auto& [id, buffer] : buffers)
+                    if (id == ue) {
+                        requireCount(buffer->getProcesses(), mac, "the cell's RX buffer");
+                        record(mac->getMacNodeId(), "gNB-rx");
+                    }
+        }
+    }
+
+  protected:
+    void initialize() override
+    {
+        scan_ = new cMessage("scan");
+        check_ = new cMessage("check");
+        scheduleAt(SimTime(0.001), scan_);
+        scheduleAt(SimTime(2.299), check_);
+    }
+
+    void handleMessage(cMessage *msg) override
+    {
+        if (ueMac_ == nullptr) {
+            ueMac_ = check_and_cast<LteMacBase *>(getModuleByPath("^.ue[0].cellularNic.nrMac"));
+            gnbMac_[0] = check_and_cast<LteMacBase *>(getModuleByPath("^.gnb1.cellularNic.mac"));
+            gnbMac_[1] = check_and_cast<LteMacBase *>(getModuleByPath("^.gnb2.cellularNic.mac"));
+            if (gnbMac_[0]->harqProcesses() == gnbMac_[1]->harqProcesses())
+                throw cRuntimeError("HarqLinkCountHandover: the two cells must use different counts");
+        }
+        scan();
+        if (msg == scan_) {
+            scheduleAfter(SimTime(0.001), scan_);
+            return;
+        }
+
+        std::cout << "Serving epochs:";
+        for (const auto& epoch : epochs_)
+            std::cout << " " << epoch.cell << "@" << epoch.start << "(" << cellMac(epoch.cell)->harqProcesses()
+                      << " processes, " << epoch.seen.size() << " buffer kinds)";
+        std::cout << std::endl;
+
+        const MacNodeId ground = gnbMac_[0]->getMacNodeId();
+        const MacNodeId satellite = gnbMac_[1]->getMacNodeId();
+        if (epochs_.size() != 3 || epochs_[0].cell != ground || epochs_[1].cell != satellite || epochs_[2].cell != ground)
+            throw cRuntimeError("HarqLinkCountHandover: no ground/satellite/ground handover sequence");
+        for (const auto& epoch : epochs_)
+            if (epoch.seen != std::set<std::string>{"UE-tx", "UE-rx", "gNB-tx", "gNB-rx"})
+                throw cRuntimeError("HarqLinkCountHandover: the epoch on cell %d did not carry DL and UL data", num(epoch.cell));
+        std::cout << "H-ARQ handover link count PASS: ground " << gnbMac_[0]->harqProcesses() << ", satellite "
+                  << gnbMac_[1]->harqProcesses() << ", ground " << gnbMac_[0]->harqProcesses()
+                  << " processes on every buffer; UE harqProcesses=" << ueMac_->harqProcesses() << std::endl;
+    }
+
+  public:
+    ~HandoverCountChecker() override
+    {
+        cancelAndDelete(scan_);
+        cancelAndDelete(check_);
+    }
+};
+
+Define_Module(HandoverCountChecker);
+
+} // namespace HarqLinkCountHandover
+
+%inifile: omnetpp.ini
+[General]
+network = HandoverCountNetwork
+sim-time-limit = 2.3s
+*.carrierAggregation.numComponentCarriers = 1
+*.carrierAggregation.componentCarrier[0].carrierFrequency = 2GHz
+*.carrierAggregation.componentCarrier[0].numerologyIndex = 0
+*.carrierAggregation.componentCarrier[0].numBands = 25
+*.gnb*.cellularNic.numCarriers = 1
+*.gnb*.cellularNic.channelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.gnb*.cellularNic.channelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.nrChannelModelType = "NtnChannelModel"
+*.ue[*].cellularNic.numNrCarriers = 1
+*.ue[*].cellularNic.nrChannelModel[0].componentCarrierModule = "carrierAggregation.componentCarrier[0]"
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+**.enableHandover = true
+**.dynamicCellAssociation = false
+**.minRssiDefault = false
+**.minRssi = -99dB
+**.handoverHysteresis = 0dB
+*.gnb*.cellInfo.beaconInterval = 20ms
+*.gnb*.numX2Apps = 1
+*.gnb*.x2App[*].server.localPort = 5000 + ancestorIndex(1)
+*.gnb1.x2App[0].client.connectAddress = "gnb2%x2ppp0"
+*.gnb2.x2App[0].client.connectAddress = "gnb1%x2ppp0"
+**.sctp.nagleEnabled = false
+**.sctp.enableHeartbeats = false
+*.gnb1.mobility.initialX = 0m
+*.gnb1.mobility.initialY = 0m
+*.gnb1.mobility.initialZ = 25m
+*.gnb2.mobility.initialX = 0m
+*.gnb2.mobility.initialY = 0m
+*.gnb2.mobility.initialZ = 600km
+*.ue[*].mobility.typename = "LinearMobility"
+*.ue[*].mobility.initialX = 1000m
+*.ue[*].mobility.initialY = 0m
+*.ue[*].mobility.initialZ = 1.5m
+*.ue[*].mobility.speed = 1000mps
+*.ue[*].mobility.initialMovementHeading = 0deg
+*.ue[*].mobility.updateInterval = 1ms
+*.ue[*].mobility.constraintAreaMaxX = 2000m
+**.mobility.constraintAreaMaxX = 200km
+**.mobility.constraintAreaMaxY = 200km
+**.mobility.constraintAreaMaxZ = 1000km
+*.channelControl.carrierFrequency = 2GHz
+*.channelControl.pMax = 100000mW
+*.channelControl.sat = -150dBm
+*.channelControl.alpha = 2
+**.scenario = "URBAN_MACROCELL"
+**.dynamicLos = false
+**.fixedLos = true
+**.ntnLos = "los"
+**.terrestrialMaxDistance = -1m
+**.shadowing = false
+**.fading = false
+**.downlinkInterference = false
+**.uplinkInterference = false
+# The test-only powers and gains of MultiCarrierBeacons: an RSSI crossover
+# during the outward leg, both cells well above minRssi
+*.gnb1.cellularNic.phy.eNodeBTxPower = 19dBm
+**.antennaGainSatellite = 30dBi
+**.antennaGainUeSatellite = 0dBi
+**.eNodeBTxPower = 46dBm
+**.targetBler = 0.01
+**.blerShift = 5
+# per-cell counts: the ground cell 16, the satellite 32; the UE supports 32
+*.gnb1.cellularNic.mac.harqProcesses = 16
+*.gnb2.cellularNic.mac.harqProcesses = 32
+*.ue[*].cellularNic.nrMac.harqProcesses = 32
+*.ue[*].cellularNic.nrMac.periodicBsrTimer = 10ms
+*.ue[*].numApps = 2
+*.ue[0].app[0].typename = "CbrReceiver"
+*.ue[0].app[0].localPort = 3000
+*.ue[0].app[1].typename = "CbrSender"
+*.ue[0].app[1].destAddress = "server"
+*.ue[0].app[1].destPort = 4000
+*.ue[0].app[1].localPort = 4088
+*.ue[0].app[1].packetSize = 500B
+*.ue[0].app[1].samplingTime = 0.005s
+*.ue[0].app[1].startTime = 0.01s
+*.server.numApps = 2
+*.server.app[0].typename = "CbrSender"
+*.server.app[0].destAddress = "ue[0]"
+*.server.app[0].destPort = 3000
+*.server.app[0].localPort = 3088
+*.server.app[0].packetSize = 500B
+*.server.app[0].samplingTime = 0.005s
+*.server.app[0].startTime = 0.01s
+*.server.app[1].typename = "CbrReceiver"
+*.server.app[1].localPort = 4000
+include ../../lib/defaults.ini
+
+%contains-regex: stdout
+H-ARQ handover link count PASS: ground 16, satellite 32, ground 16 processes on every buffer; UE harqProcesses=32

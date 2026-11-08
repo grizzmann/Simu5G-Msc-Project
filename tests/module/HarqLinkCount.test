@@ -1,0 +1,162 @@
+%description:
+A UE's harqProcesses is the most H-ARQ processes it supports; the link to a
+cell uses the cell's count. Here the gNB has 8 and the UE 16. Saturated DL
+and UL traffic must run without error, and every H-ARQ buffer of the link,
+at the UE and at the gNB, in both directions, must have 8 processes. Before
+per-link counts this configuration was rejected as a count mismatch.
+
+%file: HarqLinkCount.ned
+import simu5g.test.moduletest.lib.NrSessionTestNetwork;
+
+simple LinkCountChecker
+{
+    parameters:
+        int cellProcesses;
+        @class(LinkCountChecker);
+}
+network LinkCountNetwork extends NrSessionTestNetwork
+{
+    submodules:
+        checker: LinkCountChecker;
+}
+
+%file: HarqLinkCount.cc
+#include <iostream>
+#include <set>
+#include <string>
+#include "simu5g/stack/mac/LteMacBase.h"
+#include "simu5g/stack/mac/buffer/harq/LteHarqBufferTx.h"
+#include "simu5g/stack/mac/buffer/harq/LteHarqBufferRx.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+
+namespace HarqLinkCount {
+
+class LinkCountChecker : public cSimpleModule
+{
+    cMessage *scan_ = nullptr;
+    cMessage *check_ = nullptr;
+    LteMacBase *ueMac_ = nullptr;
+    LteMacBase *gnbMac_ = nullptr;
+    unsigned int expected_ = 0;
+    std::set<std::string> seen_;
+    unsigned int maxBusy_[2] = {0, 0};  // UE UL TX, gNB DL TX
+
+    void requireCount(unsigned int count, const std::string& what)
+    {
+        if (count != expected_)
+            throw cRuntimeError("HarqLinkCount: %s has %u processes, expected %u", what.c_str(), count, expected_);
+    }
+
+    void scanMac(LteMacBase *mac, const std::string& side, MacNodeId peer, int busyIndex)
+    {
+        for (auto& [freq, buffers] : *mac->getHarqTxBuffers())
+            for (auto& [id, buffer] : buffers) {
+                if (id != peer)
+                    throw cRuntimeError("HarqLinkCount: %s TX buffer towards an unexpected node %d", side.c_str(), num(id));
+                const unsigned int n = buffer->getNumProcesses();
+                requireCount(n, side + " TX buffer");
+                unsigned int busy = 0;
+                for (unsigned int i = 0; i < n; i++)
+                    if (!buffer->getProcess(i)->isEmpty())
+                        ++busy;
+                if (busy > maxBusy_[busyIndex])
+                    maxBusy_[busyIndex] = busy;
+                seen_.insert(side + "-tx");
+            }
+        for (auto& [freq, buffers] : *mac->getHarqRxBuffers())
+            for (auto& [id, buffer] : buffers) {
+                if (id != peer)
+                    throw cRuntimeError("HarqLinkCount: %s RX buffer from an unexpected node %d", side.c_str(), num(id));
+                requireCount(buffer->getProcesses(), side + " RX buffer");
+                seen_.insert(side + "-rx");
+            }
+    }
+
+  protected:
+    void initialize() override
+    {
+        expected_ = par("cellProcesses");
+        scan_ = new cMessage("scan");
+        check_ = new cMessage("check");
+        scheduleAt(SimTime(0.001), scan_);
+        scheduleAt(SimTime(0.299), check_);
+    }
+
+    void handleMessage(cMessage *msg) override
+    {
+        if (ueMac_ == nullptr) {
+            ueMac_ = check_and_cast<LteMacBase *>(getModuleByPath("^.ue[0].cellularNic.nrMac"));
+            gnbMac_ = check_and_cast<LteMacBase *>(getModuleByPath("^.gnb.cellularNic.mac"));
+            if (ueMac_->harqProcesses() <= gnbMac_->harqProcesses())
+                throw cRuntimeError("HarqLinkCount: the UE must support more processes than the cell");
+        }
+        scanMac(ueMac_, "UE", gnbMac_->getMacNodeId(), 0);
+        scanMac(gnbMac_, "gNB", ueMac_->getMacNodeId(), 1);
+        if (msg == scan_) {
+            scheduleAfter(SimTime(0.001), scan_);
+            return;
+        }
+        if (seen_ != std::set<std::string>{"UE-tx", "UE-rx", "gNB-tx", "gNB-rx"})
+            {
+            std::string kinds;
+            for (const auto& kind : seen_)
+                kinds += " " + kind;
+            throw cRuntimeError("HarqLinkCount: not every H-ARQ buffer of the link carried data, seen:%s", kinds.c_str());
+        }
+        std::cout << "H-ARQ link count PASS: UE harqProcesses=" << ueMac_->harqProcesses()
+                  << ", cell harqProcesses=" << gnbMac_->harqProcesses()
+                  << ", all link buffers have " << expected_ << " processes; at most "
+                  << maxBusy_[0] << " UL and " << maxBusy_[1] << " DL processes busy" << std::endl;
+    }
+
+  public:
+    ~LinkCountChecker() override
+    {
+        cancelAndDelete(scan_);
+        cancelAndDelete(check_);
+    }
+};
+
+Define_Module(LinkCountChecker);
+
+} // namespace HarqLinkCount
+
+%inifile: omnetpp.ini
+[General]
+network = LinkCountNetwork
+sim-time-limit = 0.3s
+*.gnb.cellularNic.mac.harqProcesses = 8
+*.ue[*].cellularNic.nrMac.harqProcesses = 16
+# the shared defaults attach the UEs of NrSessionTestNetwork itself, not of a derived network
+*.ue[*].servingNodeId = 0
+*.ue[*].nrServingNodeId = 1
+*.checker.cellProcesses = 8
+*.ue[*].numApps = 2
+*.ue[0].app[0].typename = "CbrReceiver"
+*.ue[0].app[0].localPort = 3000
+*.ue[0].app[1].typename = "CbrSender"
+*.ue[0].app[1].destAddress = "server"
+*.ue[0].app[1].destPort = 4000
+*.ue[0].app[1].localPort = 4088
+*.ue[0].app[1].packetSize = 1400B
+*.ue[0].app[1].samplingTime = 0.0002s
+*.ue[0].app[1].startTime = 0.01s
+*.server.numApps = 2
+*.server.app[0].typename = "CbrSender"
+*.server.app[0].destAddress = "ue[0]"
+*.server.app[0].destPort = 3000
+*.server.app[0].localPort = 3088
+*.server.app[0].packetSize = 1400B
+*.server.app[0].samplingTime = 0.0002s
+*.server.app[0].startTime = 0.01s
+*.server.app[1].typename = "CbrReceiver"
+*.server.app[1].localPort = 4000
+include ../../lib/defaults.ini
+
+%contains-regex: stdout
+H-ARQ link count PASS: UE harqProcesses=16, cell harqProcesses=8, all link buffers have 8 processes
+
+%not-contains: stdout
+no available process for this MAC PDU

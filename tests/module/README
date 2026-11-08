@@ -54,9 +54,19 @@ of reported travel. It also records the 0/spike speeds of motionSource
 "positionHistory".
 
 HarqProcessMismatch.test and UlHarqNoFreeProcess.test cover shared MAC
-behavior (terrestrial cells): unequal H-ARQ process counts at the two ends of
-a link are rejected, and a saturated UL UE never discards a PDU it built for a
-grant while all its H-ARQ processes were busy.
+behavior (terrestrial cells): a cell with more H-ARQ processes than its UE
+supports is rejected, and a saturated UL UE never discards a PDU it built for
+a grant while all its H-ARQ processes were busy.
+
+HarqLinkCount.test, HarqLinkCountLte.test, HarqLinkCountHandover.test and
+HarqLinkCountD2d.test cover per-link H-ARQ process counts. A link uses the
+count of its cell; a UE's harqProcesses is the most it supports. Checker
+modules inspect every H-ARQ buffer at both ends of the link, in both
+directions: an NR gNB with 8 processes and a UE supporting 16; the synchronous
+LTE UL, whose process counter must run over the 5 processes of the eNB's link
+although the UE supports 8; and beacon-driven handovers from a terrestrial gNB
+with 16 processes to a 600-km gNB with 32 and back, with DL and UL traffic in
+each serving epoch. D2D-capable MACs keep equal counts on every link.
 
 Both the Simu5G and the INET shared library must be built in the requested
 mode, and SIMU5G_ROOT and INET_ROOT must be set (source the setenv script of

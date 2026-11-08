@@ -150,6 +150,9 @@ class D2dUeMacBase : public Base, public ID2dMacUe
     LteHarqBufferRx *createRxHarqBuffer(MacNodeId src, const UserControlInfo *userInfo) override;
     LteHarqBufferTx *createTxHarqBuffer(MacNodeId destId, Direction dir) override;
 
+    /// The sidelink buffers use the own count: every link keeps equal counts
+    bool supportsPerLinkHarqProcesses() const override { return false; }
+
     /// Factory override: use the D2D-capable LCG scheduler
     LcgScheduler *createLcgScheduler() override;
 

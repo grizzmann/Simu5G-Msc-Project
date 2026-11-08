@@ -1,0 +1,35 @@
+%description:
+D2D-capable MACs keep equal H-ARQ process counts at both ends of every link:
+their sidelink buffers and the base station's D2D mirror buffers are sized
+with the MAC's own count, so the per-link count of HarqLinkCount does not
+apply to them. A D2D-capable UE supporting 8 processes, served by a D2D-capable
+gNB with 5, is rejected as a mismatch when the first H-ARQ buffer of the link
+is created.
+
+%inifile: omnetpp.ini
+[General]
+network = simu5g.test.moduletest.lib.NrSessionTestNetwork
+sim-time-limit = 0.1s
+**.hasD2D = true
+*.gnb.cellularNic.mac.harqProcesses = 5
+*.ue[*].cellularNic.nrMac.harqProcesses = 8
+*.ue[*].numApps = 1
+*.server.numApps = 1
+*.server.app[0].typename = "CbrSender"
+*.server.app[0].destAddress = "ue[0]"
+*.server.app[0].destPort = 3000
+*.server.app[0].localPort = 3088
+*.server.app[0].packetSize = 100B
+*.server.app[0].samplingTime = 0.01s
+*.server.app[0].startTime = 0.01s
+*.ue[*].app[0].typename = "CbrReceiver"
+*.ue[*].app[0].localPort = 3000
+include ../../lib/defaults.ini
+
+%exitcode: 1
+
+%contains: stderr
+H-ARQ process count mismatch
+
+%contains: stderr
+D2D-capable MACs do not support a per-link count

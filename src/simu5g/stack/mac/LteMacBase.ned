@@ -33,6 +33,10 @@ module LteMacBase like ILteMac
         //# Mac MIB
 
         //# H-ARQ
+        // Number of H-ARQ processes. A base station: the count its cell uses on
+        // every link. A UE: the most it supports; each link of the UE uses the
+        // count of the cell at its other end, which must not exceed this value.
+        // D2D-capable MACs need equal counts at both ends of every link.
         int harqProcesses = default(8);
         int maxHarqRtx = default(3);
         int harqFbEvaluationTimer = default(4);              // Number of slots for sending back HARQ FB
