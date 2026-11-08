@@ -631,8 +631,7 @@ void LteMacEnb::macPduMake(MacCid cid)
             else {
                 // FIXME: possible memory leak
                 LteMacBase *destMac = binder_->getMacFromMacNodeId(destId);
-                checkHarqProcessesMatch(destMac);
-                LteHarqBufferTx *hb = new LteHarqBufferTx(binder_, harqProcesses_, this, destMac);
+                LteHarqBufferTx *hb = new LteHarqBufferTx(binder_, linkHarqProcesses(destMac), this, destMac);
                 harqTxBuffers[destId] = hb;
                 txBuf = hb;
             }

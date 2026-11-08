@@ -48,8 +48,13 @@ class LteMacUe : public LteMacBase
     /// List of scheduled connections for this UE
     std::map<GHz, LteMacScheduleList *> scheduleList_;
 
-    // current H-ARQ process counter
+    // current H-ARQ process counter; it runs over the processes of the link to
+    // the serving cell (servingHarqProcesses())
     unsigned char currentHarq_ = 0;
+
+    // cache of servingHarqProcesses(): the cell it was computed for, and the count
+    MacNodeId servingHarqCell_ = NODEID_NONE;
+    unsigned int servingHarqProcesses_ = 0;
 
     // periodic grant handling - one per carrier
     std::map<GHz, unsigned int> periodCounter_;
@@ -122,6 +127,13 @@ class LteMacUe : public LteMacBase
     /// Factory for the TX HARQ buffer created upon first transmission towards a node.
     /// The base implementation supports the UL direction only (buffer paired with the serving cell's MAC).
     virtual LteHarqBufferTx *createTxHarqBuffer(MacNodeId destId, Direction dir);
+
+    /// Number of H-ARQ processes of the link to the serving cell
+    /// (linkHarqProcesses(): the cell's count), or harqProcesses without one.
+    /// The UL process counter currentHarq_ runs over these processes. Does not
+    /// throw on a count mismatch (then harqProcesses, as before per-link counts);
+    /// the mismatch is reported when the link's first H-ARQ buffer is created.
+    unsigned int servingHarqProcesses();
 
     /// True if this carrier holds a UL grant but the H-ARQ buffer towards the serving
     /// cell has no completely empty process for a new transmission. Such a grant

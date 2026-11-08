@@ -600,12 +600,25 @@ class LteMacBase : public cSimpleModule
     /// The base implementation supports the DL and UL directions only.
     virtual LteHarqBufferRx *createRxHarqBuffer(MacNodeId src, const UserControlInfo *userInfo);
 
-    /// Throws unless the peer MAC of a cellular link has as many H-ARQ processes
-    /// as this one. The process id travels with every PDU and is used as an index
-    /// at the receiver, so both ends must agree. Called when the first H-ARQ buffer
-    /// towards (or from) that peer is created, i.e. at attachment and after each
-    /// handover. A peer that no longer exists is not checked.
-    void checkHarqProcessesMatch(const LteMacBase *peer) const;
+    /// Number of H-ARQ processes of the link between this MAC and the peer MAC.
+    /// The process id travels with every PDU and is used as an index at the
+    /// receiver, so both ends of a link must use the same count. A base station's
+    /// harqProcesses is the count of its cell; a UE's is the most processes it
+    /// supports. A link between a cell and a UE uses the cell's count, which must
+    /// not exceed the UE's. Links of a MAC that does not support per-link counts
+    /// (supportsPerLinkHarqProcesses()), and links between two MACs of the same
+    /// node type, need equal counts. With check, a mismatch throws; it is checked
+    /// when the first H-ARQ buffer towards (or from) that peer is created, i.e. at
+    /// attachment and after each handover. Without check, a mismatch returns this
+    /// MAC's own count. Without a peer (one that no longer exists), it returns this
+    /// MAC's own count.
+    unsigned int linkHarqProcesses(const LteMacBase *peer, bool check = true) const;
+
+    /// Whether the links of this MAC may use fewer H-ARQ processes than its
+    /// harqProcesses (see linkHarqProcesses()). D2D-capable MACs return false:
+    /// their sidelink buffers and the base station's D2D mirror buffers are sized
+    /// with the MAC's own count, so their links keep equal counts.
+    virtual bool supportsPerLinkHarqProcesses() const { return true; }
 
     /// Records the buffer-overflow statistic for a dropped packet of the given direction.
     virtual void recordBufferOverflow(Direction dir, double sample);

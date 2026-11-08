@@ -1,9 +1,10 @@
 %description:
-Reject a base-station MAC and a UE MAC with different numbers of H-ARQ
-processes. The process id travels with every PDU and indexes the receiver's
-processes, so a gNB with more processes than its UE used to crash the
-simulation (an unchecked out-of-range index); the mismatch is now a
-configuration error raised when the first H-ARQ buffer of the link is created.
+Reject a cell with more H-ARQ processes than its UE supports. The process id
+travels with every PDU and indexes the receiver's processes, so a gNB with
+more processes than its UE used to crash the simulation (an unchecked
+out-of-range index). A link uses the cell's count, and a UE's harqProcesses is
+the most it supports (see HarqLinkCount); a cell above it is a configuration
+error raised when the first H-ARQ buffer of the link is created.
 
 %inifile: omnetpp.ini
 [General]
@@ -27,3 +28,6 @@ include ../../lib/defaults.ini
 
 %contains: stderr
 H-ARQ process count mismatch
+
+%contains: stderr
+more than the 5 processes that the UE MAC

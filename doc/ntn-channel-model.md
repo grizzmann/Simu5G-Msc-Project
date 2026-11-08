@@ -299,7 +299,7 @@ Infrastructure and MAC settings that matter on delayed links (see below):
 | `Binder.interferenceHistoryMaxDelay` | -1 s | Automatic finite future-delay bound; an explicit finite nonnegative reservation is required when automatic bounds are unavailable. |
 | `NrMacUe.slotAlignment` | true | UE slot ticks follow the received downlink: serving-cell flight time plus guard. No effect at zero flight time. |
 | `NrMacUe.slotAlignmentGuard` | 10 us | Margin after the received frame end; must exceed the flight-time change between position updates. |
-| `harqProcesses` | 5 (NR) | Must be equal at both ends; about 6 + floor(2d / slot) for a saturated link. |
+| `harqProcesses` | 5 (NR) | Base station: the count of its cell's links. UE: the most it supports, at least that of every serving cell. About 6 + floor(2d / slot) for a saturated link. |
 
 Inherited settings include `shadowing=true`, `correlationDistance=50m`,
 `fading=true`, `fadingType="JAKES"`, `numFadingPaths=6`, `delayRms=363ns`,
@@ -666,15 +666,32 @@ to 44% at zenith. The UE warns once and records `harqProcessesAdvised` and
 maximum and suffices for 1 ms and 0.5 ms slots down to 10 degrees; 0.25 ms
 slots at low elevation would need more (about 57), i.e. disabled H-ARQ
 feedback, which is not modeled. The process id indexes the receiver's
-processes, so both ends of a link must have the same `harqProcesses`; a
-mismatch is a configuration error when the first H-ARQ buffer of a link is
-created (attachment, handover). Set it on the base-station MAC and on the NR
-leg of the UE, not with `**.harqProcesses`, which also reaches the UE's LTE
-leg, and use the same value on every cell a UE can be served by, so that
-terrestrial and satellite cells are compared on equal terms:
+processes, so both ends of a link use the same count: the count of the cell.
+A base station's `harqProcesses` is the count of its cell; a UE's is the most
+processes it supports, and each link of the UE, in both directions, uses the
+count of the cell at its other end, also after a handover to a cell with a
+different count (the UL process counter of the synchronous LTE MAC runs over
+the processes of the serving link). A cell with more processes than its UE
+supports is a configuration error when the first H-ARQ buffer of the link is
+created (attachment, handover). D2D-capable MACs (sidelink buffers, the base
+station's D2D mirror buffers) keep the earlier rule: equal counts at both ends
+of every link. A UE supporting more processes than its cell runs exactly as a
+UE configured with the cell's count. Set the count on the base-station MAC and
+on the NR leg of the UE, not with `**.harqProcesses`, which also reaches the
+UE's LTE leg. To compare terrestrial and satellite cells on equal terms, use
+the same value on every cell:
 
 ```ini
 *.gnb*.cellularNic.mac.harqProcesses = 32
+*.ue[*].cellularNic.nrMac.harqProcesses = 32
+```
+
+Per-cell counts, e.g. the NR terrestrial maximum of 16 on ground cells and the
+NR-NTN maximum of 32 on satellites, with UEs supporting 32:
+
+```ini
+*.groundGnb*.cellularNic.mac.harqProcesses = 16
+*.satellite*.cellularNic.mac.harqProcesses = 32
 *.ue[*].cellularNic.nrMac.harqProcesses = 32
 ```
 

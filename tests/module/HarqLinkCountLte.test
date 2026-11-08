@@ -1,0 +1,164 @@
+%description:
+Per-link H-ARQ process counts with the synchronous UL H-ARQ of the LTE MAC.
+The eNB has 5 processes, the UE supports 8. The UE's UL process counter must
+run over the 5 processes of the link (the eNB expects the process of a UL
+transmission from the same counter), never reaching 5, and must still visit
+all 5. Every H-ARQ buffer of the link, at both ends and in both directions,
+must have 5 processes. A probe subclass observes the UE's own reservation
+path; it does not replace its decision logic.
+
+%file: HarqLinkCountLte.ned
+import simu5g.test.moduletest.lib.EpcSessionTestNetwork;
+import simu5g.stack.mac.LteMacUe;
+
+module SyncCountUeMac extends LteMacUe { @class(SyncCountUeMac); }
+simple SyncCountChecker { @class(SyncCountChecker); }
+network SyncCountNetwork extends EpcSessionTestNetwork
+{
+    submodules:
+        checker: SyncCountChecker;
+}
+
+%file: HarqLinkCountLte.cc
+#include <iostream>
+#include <set>
+#include <string>
+#include "simu5g/stack/mac/LteMacUe.h"
+#include "simu5g/stack/mac/buffer/harq/LteHarqBufferTx.h"
+#include "simu5g/stack/mac/buffer/harq/LteHarqBufferRx.h"
+
+using namespace omnetpp;
+using namespace simu5g;
+
+namespace HarqLinkCountLte {
+
+class SyncCountUeMac : public LteMacUe
+{
+  public:
+    unsigned long reservations = 0;
+    std::set<unsigned int> usedProcesses;
+
+  protected:
+    UnitList reserveTxHarqUnits(LteHarqBufferTx *txBuf, Direction dir) override
+    {
+        if (currentHarq_ >= txBuf->getNumProcesses())
+            throw cRuntimeError("HarqLinkCountLte: UL process %d selected on a link of %d processes",
+                    (int)currentHarq_, (int)txBuf->getNumProcesses());
+        ++reservations;
+        usedProcesses.insert(currentHarq_);
+        return LteMacUe::reserveTxHarqUnits(txBuf, dir);
+    }
+};
+
+Define_Module(SyncCountUeMac);
+
+class SyncCountChecker : public cSimpleModule
+{
+    cMessage *scan_ = nullptr;
+    cMessage *check_ = nullptr;
+    SyncCountUeMac *ueMac_ = nullptr;
+    LteMacBase *enbMac_ = nullptr;
+    std::set<std::string> seen_;
+
+    void scanMac(LteMacBase *mac, const std::string& side, MacNodeId peer)
+    {
+        const unsigned int expected = enbMac_->harqProcesses();
+        for (auto& [freq, buffers] : *mac->getHarqTxBuffers())
+            for (auto& [id, buffer] : buffers) {
+                if (id != peer || buffer->getNumProcesses() != expected)
+                    throw cRuntimeError("HarqLinkCountLte: %s TX buffer towards %d has %u processes, expected %u",
+                            side.c_str(), num(id), buffer->getNumProcesses(), expected);
+                seen_.insert(side + "-tx");
+            }
+        for (auto& [freq, buffers] : *mac->getHarqRxBuffers())
+            for (auto& [id, buffer] : buffers) {
+                if (id != peer || buffer->getProcesses() != expected)
+                    throw cRuntimeError("HarqLinkCountLte: %s RX buffer from %d has %u processes, expected %u",
+                            side.c_str(), num(id), buffer->getProcesses(), expected);
+                seen_.insert(side + "-rx");
+            }
+    }
+
+  protected:
+    void initialize() override
+    {
+        scan_ = new cMessage("scan");
+        check_ = new cMessage("check");
+        scheduleAt(SimTime(0.001), scan_);
+        scheduleAt(SimTime(0.299), check_);
+    }
+
+    void handleMessage(cMessage *msg) override
+    {
+        if (ueMac_ == nullptr) {
+            ueMac_ = check_and_cast<SyncCountUeMac *>(getModuleByPath("^.ue[0].cellularNic.mac"));
+            enbMac_ = check_and_cast<LteMacBase *>(getModuleByPath("^.eNB.cellularNic.mac"));
+            if (ueMac_->harqProcesses() <= enbMac_->harqProcesses())
+                throw cRuntimeError("HarqLinkCountLte: the UE must support more processes than the cell");
+        }
+        scanMac(ueMac_, "UE", enbMac_->getMacNodeId());
+        scanMac(enbMac_, "eNB", ueMac_->getMacNodeId());
+        if (msg == scan_) {
+            scheduleAfter(SimTime(0.001), scan_);
+            return;
+        }
+        if (seen_ != std::set<std::string>{"UE-tx", "UE-rx", "eNB-tx", "eNB-rx"})
+            {
+            std::string kinds;
+            for (const auto& kind : seen_)
+                kinds += " " + kind;
+            throw cRuntimeError("HarqLinkCountLte: not every H-ARQ buffer of the link carried data, seen:%s", kinds.c_str());
+        }
+        if (ueMac_->usedProcesses.size() != enbMac_->harqProcesses())
+            throw cRuntimeError("HarqLinkCountLte: the UL counter visited %d of the %d processes of the link",
+                    (int)ueMac_->usedProcesses.size(), (int)enbMac_->harqProcesses());
+        std::cout << "Synchronous H-ARQ link count PASS: UE harqProcesses=" << ueMac_->harqProcesses()
+                  << ", cell harqProcesses=" << enbMac_->harqProcesses() << ", UL processes used "
+                  << ueMac_->usedProcesses.size() << " in " << ueMac_->reservations << " reservations" << std::endl;
+    }
+
+  public:
+    ~SyncCountChecker() override
+    {
+        cancelAndDelete(scan_);
+        cancelAndDelete(check_);
+    }
+};
+
+Define_Module(SyncCountChecker);
+
+} // namespace HarqLinkCountLte
+
+%inifile: omnetpp.ini
+[General]
+network = SyncCountNetwork
+sim-time-limit = 0.3s
+*.ue[*].cellularNic.mac.typename = "SyncCountUeMac"
+*.eNB.cellularNic.mac.harqProcesses = 5
+*.ue[*].cellularNic.mac.harqProcesses = 8
+# the shared defaults attach the UEs of EpcSessionTestNetwork itself, not of a derived network
+*.ue[*].servingNodeId = 1
+*.ue[*].numApps = 2
+*.ue[0].app[0].typename = "CbrReceiver"
+*.ue[0].app[0].localPort = 3000
+*.ue[0].app[1].typename = "CbrSender"
+*.ue[0].app[1].destAddress = "server"
+*.ue[0].app[1].destPort = 4000
+*.ue[0].app[1].localPort = 4088
+*.ue[0].app[1].packetSize = 1400B
+*.ue[0].app[1].samplingTime = 0.0005s
+*.ue[0].app[1].startTime = 0.01s
+*.server.numApps = 2
+*.server.app[0].typename = "CbrSender"
+*.server.app[0].destAddress = "ue[0]"
+*.server.app[0].destPort = 3000
+*.server.app[0].localPort = 3088
+*.server.app[0].packetSize = 1400B
+*.server.app[0].samplingTime = 0.0005s
+*.server.app[0].startTime = 0.01s
+*.server.app[1].typename = "CbrReceiver"
+*.server.app[1].localPort = 4000
+include ../../lib/defaults.ini
+
+%contains-regex: stdout
+Synchronous H-ARQ link count PASS: UE harqProcesses=8, cell harqProcesses=5, UL processes used 5 in

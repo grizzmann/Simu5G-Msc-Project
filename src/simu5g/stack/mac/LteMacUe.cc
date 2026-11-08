@@ -723,8 +723,23 @@ LteHarqBufferTx *LteMacUe::createTxHarqBuffer(MacNodeId destId, Direction dir)
     if (dir != UL)
         throw cRuntimeError("LteMacUe::createTxHarqBuffer: direction %s not supported", dirToA(dir).c_str());
     auto *cellMac = check_and_cast<LteMacBase *>(binder_->getMacByNodeId(cellId_));
-    checkHarqProcessesMatch(cellMac);
-    return new LteHarqBufferTx(binder_, (unsigned int)harqProcesses_, this, cellMac);
+    return new LteHarqBufferTx(binder_, linkHarqProcesses(cellMac), this, cellMac);
+}
+
+unsigned int LteMacUe::servingHarqProcesses()
+{
+    if (cellId_ == NODEID_NONE)
+        return harqProcesses_;
+    if (servingHarqCell_ != cellId_) {
+        const LteMacBase *cellMac = binder_->getMacFromMacNodeId(cellId_);
+        if (cellMac == nullptr)
+            return harqProcesses_;
+        // not checked here: a count mismatch is reported when the link's first
+        // H-ARQ buffer is created, i.e. once the link carries data
+        servingHarqProcesses_ = linkHarqProcesses(cellMac, false);
+        servingHarqCell_ = cellId_;
+    }
+    return servingHarqProcesses_;
 }
 
 // TODO: implement differentiated BSR attach (TS 36.321 / TS 38.321 5.4.5).
@@ -816,8 +831,8 @@ void LteMacUe::handleUpperMessage(cPacket *pktAux)
             // make PDU and BSR (if necessary)
             macPduMake();
             // update current HARQ process id
-            EV << NOW << " LteMacUe::handleMessage - incrementing counter for HARQ processes " << (unsigned int)currentHarq_ << " --> " << (currentHarq_ + 1) % harqProcesses_ << endl;
-            currentHarq_ = (currentHarq_ + 1) % harqProcesses_;
+            EV << NOW << " LteMacUe::handleMessage - incrementing counter for HARQ processes " << (unsigned int)currentHarq_ << " --> " << (currentHarq_ + 1) % servingHarqProcesses() << endl;
+            currentHarq_ = (currentHarq_ + 1) % servingHarqProcesses();
         }
     }
 }
@@ -902,7 +917,7 @@ void LteMacUe::handleSelfMessage()
             EV << "\t currentHarq_ counter initialized " << endl;
             firstTx = true;
             // the eNB will receive the first PDU in 2 TTI, thus initializing acid to 0
-            currentHarq_ = harqProcesses_ - 2;
+            currentHarq_ = servingHarqProcesses() - 2;
         }
 
         EV << NOW << " LteMacUe::handleSelfMessage " << nodeId_ << " entered scheduling" << endl;
@@ -1006,7 +1021,7 @@ void LteMacUe::handleSelfMessage()
 
     if (requestedSdus_ == 0) {
         // update current HARQ process ID
-        currentHarq_ = (currentHarq_ + 1) % harqProcesses_;
+        currentHarq_ = (currentHarq_ + 1) % servingHarqProcesses();
     }
     EV << "--- END UE MAIN LOOP ---" << endl;
 }
@@ -1227,6 +1242,10 @@ bool LteMacUe::getLowestBackloggedFlow(MacCid& cid, unsigned int& priority)
 void LteMacUe::doHandover(MacNodeId targetEnb)
 {
     cellId_ = targetEnb;
+    // The new link may use fewer H-ARQ processes. deleteQueues() of the released
+    // link has normally reset the counter already; this keeps it in range anyway.
+    if (const unsigned int processes = servingHarqProcesses())
+        currentHarq_ %= processes;
 }
 
 void LteMacUe::deleteQueues(MacNodeId nodeId)

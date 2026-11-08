@@ -119,6 +119,9 @@ class D2dEnbMacBase : public Base, public ID2dMacEnb
      */
     void deleteQueues(MacNodeId nodeId) override;
 
+    /// The D2D mirror buffers use the own count: every link keeps equal counts
+    bool supportsPerLinkHarqProcesses() const override { return false; }
+
     // get the reference to the "mirror" buffers
     HarqBuffersMirrorD2D *getHarqBuffersMirrorD2D(GHz carrierFrequency) override;
 

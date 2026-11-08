@@ -81,9 +81,11 @@ void NrMacUe::alignSlotTiming()
     // MAC keeps its throughput with about 6 + floor(2d / slot) processes
     // (measured: 6 at zero flight time). Fewer processes stall the link.
     const int advisedProcesses = 6 + (int)std::floor(2 * flightTime.dbl() / ttiPeriod_);
-    if (flightTime > SIMTIME_ZERO && harqProcesses_ < advisedProcesses && !harqAdviceGiven_) {
+    const int linkProcesses = flightTime > SIMTIME_ZERO && !harqAdviceGiven_ ? (int)servingHarqProcesses() : 0;
+    if (flightTime > SIMTIME_ZERO && linkProcesses < advisedProcesses && !harqAdviceGiven_) {
         harqAdviceGiven_ = true;
-        EV_WARN << "NrMacUe: harqProcesses=" << harqProcesses_ << " is below the about " << advisedProcesses
+        EV_WARN << "NrMacUe: the link to cell " << cellId_ << " uses " << linkProcesses
+                << " H-ARQ processes (harqProcesses of the cell), below the about " << advisedProcesses
                 << " processes that a " << 2 * flightTime << " flight round trip needs at a "
                 << SimTime(ttiPeriod_) << " slot; H-ARQ will limit the throughput" << endl;
     }
@@ -234,7 +236,7 @@ void NrMacUe::handleSelfMessage()
             EV << "\t currentHarq_ counter initialized " << endl;
             firstTx = true;
             // the gNb will receive the first PDU in 2 TTI, thus initializing acid to 0
-            currentHarq_ = harqProcesses_ - 2;
+            currentHarq_ = servingHarqProcesses() - 2;
         }
 
         for (auto& [carrierFrequency, harqTxBufferMap] : harqTxBuffers_) {
@@ -340,8 +342,8 @@ void NrMacUe::handleSelfMessage()
 
     // update current HARQ process id, if needed
     if (requestedSdus_ == 0) {
-        EV << NOW << " NrMacUe::handleSelfMessage - incrementing counter for HARQ processes " << (unsigned int)currentHarq_ << " --> " << (currentHarq_ + 1) % harqProcesses_ << endl;
-        currentHarq_ = (currentHarq_ + 1) % harqProcesses_;
+        EV << NOW << " NrMacUe::handleSelfMessage - incrementing counter for HARQ processes " << (unsigned int)currentHarq_ << " --> " << (currentHarq_ + 1) % servingHarqProcesses() << endl;
+        currentHarq_ = (currentHarq_ + 1) % servingHarqProcesses();
     }
 
     decreaseNumerologyPeriodCounter();

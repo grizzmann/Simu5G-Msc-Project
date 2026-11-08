@@ -197,17 +197,46 @@ LteHarqBufferRx *LteMacBase::createRxHarqBuffer(MacNodeId src, const UserControl
     Direction dir = (Direction)userInfo->getDirection();
     if (dir != DL && dir != UL)
         throw cRuntimeError("LteMacBase::createRxHarqBuffer: direction %s not supported", dirToA(dir).c_str());
-    checkHarqProcessesMatch(binder_->getMacFromMacNodeId(src));
-    return new LteHarqBufferRx(harqProcesses_, this, binder_, src);
+    return new LteHarqBufferRx(linkHarqProcesses(binder_->getMacFromMacNodeId(src)), this, binder_, src);
 }
 
-void LteMacBase::checkHarqProcessesMatch(const LteMacBase *peer) const
+unsigned int LteMacBase::linkHarqProcesses(const LteMacBase *peer, bool check) const
 {
-    if (peer != nullptr && peer->harqProcesses() != harqProcesses())
-        throw cRuntimeError("H-ARQ process count mismatch: %s has harqProcesses=%d, its peer %s has %d. "
-                "Both ends of a link must use the same number of processes (set harqProcesses "
-                "on the base-station MAC and on the matching UE MAC alike)",
-                getFullPath().c_str(), harqProcesses_, peer->getFullPath().c_str(), (int)peer->harqProcesses());
+    if (peer == nullptr)
+        return harqProcesses_;
+
+    const LteMacBase *cell = nullptr;
+    const LteMacBase *ue = nullptr;
+    if (nodeType_ == NODEB && peer->nodeType_ == UE) {
+        cell = this;
+        ue = peer;
+    }
+    else if (nodeType_ == UE && peer->nodeType_ == NODEB) {
+        cell = peer;
+        ue = this;
+    }
+
+    if (cell == nullptr || !supportsPerLinkHarqProcesses() || !peer->supportsPerLinkHarqProcesses()) {
+        if (check && peer->harqProcesses() != harqProcesses())
+            throw cRuntimeError("H-ARQ process count mismatch: %s has harqProcesses=%d, its peer %s has %d. "
+                    "Both ends of this link must use the same number of processes (set harqProcesses "
+                    "on the base-station MAC and on the matching UE MAC alike; D2D-capable MACs "
+                    "do not support a per-link count)",
+                    getFullPath().c_str(), harqProcesses_, peer->getFullPath().c_str(), (int)peer->harqProcesses());
+        return harqProcesses_;
+    }
+
+    // A cell-UE link uses the cell's count; the UE's harqProcesses is the most it supports
+    if (cell->harqProcesses() > ue->harqProcesses()) {
+        if (!check)
+            return harqProcesses_;
+        throw cRuntimeError("H-ARQ process count mismatch: the cell of %s has harqProcesses=%d, more than "
+                "the %d processes that the UE MAC %s supports. A UE's harqProcesses is the most processes "
+                "it supports and must be at least the harqProcesses of every cell that serves it",
+                cell->getFullPath().c_str(), (int)cell->harqProcesses(), (int)ue->harqProcesses(),
+                ue->getFullPath().c_str());
+    }
+    return cell->harqProcesses();
 }
 
 void LteMacBase::createOutgoingConnection(MacCid cid, const FlowDescriptor& connInfo)
