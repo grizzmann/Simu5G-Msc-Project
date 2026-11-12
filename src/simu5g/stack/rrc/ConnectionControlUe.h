@@ -14,6 +14,7 @@
 
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <inet/common/ModuleRefByPar.h>
 #include "simu5g/common/LteDefs.h"
@@ -99,6 +100,15 @@ class ConnectionControlUe : public ConnectionControlBase
     /** Self message to start the handover procedure */
     cMessage *handoverTrigger_ = nullptr;
 
+    // Group handover (the handoverLeader parameter). The leader of a group has its
+    // followers; a follower has its leader and takes no decision of its own.
+    ConnectionControlUe *groupLeader_ = nullptr;
+    std::vector<ConnectionControlUe *> groupFollowers_;
+    // Zero-delay message through which the leader's followers start the leader's step
+    // after the event that started it, and that step: (leaving cell, target cell)
+    cMessage *groupSync_ = nullptr;
+    std::optional<std::pair<MacNodeId, MacNodeId>> groupStep_;
+
     /**
      * Handover switch
      */
@@ -176,6 +186,13 @@ class ConnectionControlUe : public ConnectionControlBase
      * other one to do the handover.
      */
     virtual void forceHandover();
+
+    bool isGroupFollower() const { return groupLeader_ != nullptr; }
+
+    // Group handover, from the leader: start the leader's step -- leaving @p leaderSource
+    // (NODEID_NONE: attaching), for @p target (NODEID_NONE: detaching) -- now. The UE
+    // must be served by @p leaderSource, as the leader is.
+    virtual void followGroupHandover(MacNodeId leaderSource, MacNodeId target);
 
     // RRCReconfiguration with sync, from the serving base station: this leg hands over
     // to the given cell (the base station's answer to the leg's measurementReport)

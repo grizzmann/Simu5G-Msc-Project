@@ -152,6 +152,10 @@ class ConnectionControlEnb : public ConnectionControlBase
     // reporting -- so the instant and the target are unchanged.
     virtual MacNodeId selectHandoverTarget(MacNodeId legId, const MeasurementReport& report);
 
+    // As the source: prepare the leg's handover to the target with the target over Xn
+    // (handoverRequest()), which acknowledges and has the leg commanded
+    void prepareHandover(MacNodeId legId, MacNodeId target);
+
     // The other leg of the UE the leg belongs to, or NODEID_NONE
     virtual MacNodeId otherLegOf(MacNodeId legId);
 
@@ -323,6 +327,12 @@ class ConnectionControlEnb : public ConnectionControlBase
     // decides (selectHandoverTarget()) and, as the source, prepares the leg's handover
     // with the target over Xn (handoverRequest())
     virtual void measurementReport(MacNodeId legId, const MeasurementReport& report);
+
+    // Group handover (ConnectionControlUe, handoverLeader): this base station hands a
+    // leg it serves over to the given cell without a report from the leg -- the
+    // decision is the leader's, which the leg follows -- and, as the source, prepares
+    // the handover exactly as on a report
+    virtual void groupHandover(MacNodeId legId, MacNodeId targetNodeId);
 
     // HANDOVER REQUEST (Xn), from the source of a leg's handover: this base station,
     // the target, takes the leg's context, sets the UE's session tunnels up at the

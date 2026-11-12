@@ -74,6 +74,17 @@ simple ConnectionControlUe like IConnectionControl
         string feedbackGeneratorModule = default("^.^.dlFbGen"); // TODO or "^.^.nrDlFbGen"
         string otherConnectionControlModule = default("");
 
+        // Group handover. A UE with a non-empty handoverLeader (the path of another
+        // UE's ConnectionControlUe from the network, e.g.
+        // ".ueEmbb[18].cellularNic.rrc.nrConnectionControl") takes no handover decision
+        // of its own: its beacon measurements are ignored. Whenever the leader starts a
+        // handover, an attachment or a detachment, the follower starts the same step, to
+        // the same cell, at the same simulation time (so the follower's cell is the
+        // leader's at every instant). A handover between cells is run by the follower's
+        // serving base station like any other (ConnectionControlEnb::groupHandover()),
+        // with no measurement report from the follower. Empty: the UE decides alone.
+        string handoverLeader = default("");
+
         bool hasCollector = default(false); // True when node has a collector module (ueCollector/nrUeCollector) for this PHY module
 
         @signal[servingCell];

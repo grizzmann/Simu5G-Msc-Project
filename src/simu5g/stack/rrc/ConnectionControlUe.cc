@@ -37,6 +37,7 @@ ConnectionControlUe::~ConnectionControlUe()
     cancelAndDelete(handoverStarter_);
     cancelAndDelete(handoverEvaluation_);
     cancelAndDelete(handoverTrigger_);
+    cancelAndDelete(groupSync_);
 }
 
 void ConnectionControlUe::initialize(int stage)
@@ -78,6 +79,16 @@ void ConnectionControlUe::initialize(int stage)
 
         handoverStarter_ = new cMessage("handoverStarter");
         handoverEvaluation_ = new cMessage("handoverEvaluation");
+        groupSync_ = new cMessage("groupSync");
+
+        const std::string leaderPath = par("handoverLeader").stdstringValue();
+        if (!leaderPath.empty()) {
+            cModule *leaderModule = getSimulation()->getSystemModule()->getModuleByPath(leaderPath.c_str());
+            groupLeader_ = dynamic_cast<ConnectionControlUe *>(leaderModule);
+            if (groupLeader_ == nullptr || groupLeader_ == this)
+                throw cRuntimeError("handoverLeader \"%s\" of %s is not another ConnectionControlUe", leaderPath.c_str(), getFullPath().c_str());
+            groupLeader_->groupFollowers_.push_back(this);
+        }
 
         WATCH(servingNodeId_);
         WATCH(candidateServingNodeId_);
@@ -139,6 +150,14 @@ void ConnectionControlUe::initialize(int stage)
         emit(servingCellSignal_, (long)servingNodeId_);
     }
     else if (stage == inet::INITSTAGE_LAST) {
+        // A group starts together, on the leader's cell
+        if (groupLeader_ != nullptr) {
+            if (groupLeader_->isGroupFollower() || groupLeader_->isNr_ != isNr_)
+                throw cRuntimeError("%s: its handoverLeader must be a leader of the same technology", getFullPath().c_str());
+            if (servingNodeId_ != groupLeader_->servingNodeId_)
+                throw cRuntimeError("%s starts on cell %d, its handoverLeader on cell %d", getFullPath().c_str(),
+                        (int)num(servingNodeId_), (int)num(groupLeader_->servingNodeId_));
+        }
         // D2D communication is between IP peers; the non-IP sessions are not supported
         // on a leg that takes part in it
         if (!isIpSessionType(sessionType_) && getCapabilities().d2d)
@@ -183,6 +202,12 @@ void ConnectionControlUe::handleMessage(cMessage *msg)
         evaluateHandover();
     else if (msg->isName("handoverStarter"))
         triggerHandover();
+    else if (msg == groupSync_) {
+        const auto step = *groupStep_;
+        groupStep_.reset();
+        for (ConnectionControlUe *follower : groupFollowers_)
+            follower->followGroupHandover(step.first, step.second);
+    }
     else if (msg->isName("handoverTrigger")) {
         handoverTrigger_ = nullptr;
         doHandover();
@@ -197,7 +222,7 @@ void ConnectionControlUe::beaconReceived(LteAirFrame *frame, UserControlInfo *lt
     Enter_Method("beaconReceived");
     take(frame);
 
-    if (!enableHandover_) {
+    if (!enableHandover_ || isGroupFollower()) {
         delete frame;
         delete lteInfo;
         return;
@@ -241,7 +266,7 @@ bool ConnectionControlUe::canMeasureCell(MacNodeId cell) const
 void ConnectionControlUe::evaluateHandover(bool scheduleStart)
 {
     cancelEvent(handoverEvaluation_);
-    if (!enableHandover_ || forcedDetachment_ || handoverTrigger_ != nullptr)
+    if (!enableHandover_ || forcedDetachment_ || handoverTrigger_ != nullptr || isGroupFollower())
         return;
 
     // Recheck DC eligibility and node lifetime, including previously cached cells.
@@ -421,6 +446,36 @@ void ConnectionControlUe::startHandover()
 
     handoverTrigger_ = new cMessage("handoverTrigger");
     scheduleAt(simTime() + handoverLatency, handoverTrigger_);
+
+    // Group handover: the followers start this step at this instant, after this event
+    if (!groupFollowers_.empty()) {
+        if (groupStep_)
+            throw cRuntimeError("%s starts a handover while its followers have not started the last one", getFullPath().c_str());
+        groupStep_ = std::make_pair(servingNodeId_, candidateServingNodeId_);
+        scheduleAt(simTime(), groupSync_);
+    }
+}
+
+void ConnectionControlUe::followGroupHandover(MacNodeId leaderSource, MacNodeId target)
+{
+    Enter_Method("followGroupHandover");
+    if (handoverTrigger_ != nullptr)
+        throw cRuntimeError("%s is still in a handover when its leader starts the next one", getFullPath().c_str());
+    if (servingNodeId_ != leaderSource)
+        throw cRuntimeError("%s is served by cell %d, but its leader leaves cell %d", getFullPath().c_str(),
+                (int)num(servingNodeId_), (int)num(leaderSource));
+    // No measurement of its own: the target is the leader's
+    candidateServingNodeId_ = target;
+    candidateServingNodeRssi_ = -999;
+    if (servingNodeId_ != NODEID_NONE && target != NODEID_NONE) {
+        // The serving base station hands the UE over to the cell, as it does on a
+        // report; its handoverCommand() comes back here and starts the handover
+        baseStationControl(servingNodeId_)->groupHandover(nodeId_, target);
+        if (handoverTrigger_ == nullptr)
+            throw cRuntimeError("%s: its base station did not hand it over to cell %d", getFullPath().c_str(), (int)num(target));
+    }
+    else
+        startHandover();  // attachment from nowhere and detachment are the UE's own
 }
 
 void ConnectionControlUe::doHandover()
