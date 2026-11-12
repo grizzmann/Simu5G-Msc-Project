@@ -150,6 +150,23 @@ void ConnectionControlEnb::measurementReport(MacNodeId legId, const MeasurementR
                 << " at " << report.servingRssi << ", best " << report.bestCell << " at " << report.bestRssi << ")" << endl;
         return;
     }
+    prepareHandover(legId, target);
+}
+
+void ConnectionControlEnb::groupHandover(MacNodeId legId, MacNodeId targetNodeId)
+{
+    Enter_Method("groupHandover");
+    UeContext& ctx = ueContext(legId);
+    if (ctx.state != UeContext::CONNECTED)
+        throw cRuntimeError("ConnectionControlEnb: leg %d is handed over by its group to a cell by base station %d while its handover is in progress", (int)num(legId), (int)num(nodeId_));
+    if (targetNodeId == NODEID_NONE || targetNodeId == nodeId_)
+        throw cRuntimeError("ConnectionControlEnb: base station %d cannot hand leg %d over to cell %d", (int)num(nodeId_), (int)num(legId), (int)num(targetNodeId));
+    prepareHandover(legId, targetNodeId);
+}
+
+void ConnectionControlEnb::prepareHandover(MacNodeId legId, MacNodeId target)
+{
+    UeContext& ctx = ueContext(legId);
     ctx.state = UeContext::HO_SOURCE_PREPARING;
     ctx.hoPeer = target;
     HandoverRequest request{legId, ctx.ueModule, ctx.ueRrc, sessionsOf(legId)};
