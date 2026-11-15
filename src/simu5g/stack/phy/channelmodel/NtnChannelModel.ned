@@ -29,10 +29,11 @@ package simu5g.stack.phy.channelmodel;
 // and the scintillation loss of section 6.6.6. The LOS state is drawn from
 // table 6.6.1-1, or fixed (ntnLos). The building entry loss is not modeled:
 // the report considers satellite terminals outdoor only, and insideBuilding
-// has no effect on NTN links. Every other link is evaluated exactly as
-// ~StochasticChannelModel evaluates it, with the propagation study selected by
-// pathLossType; with no base station above the threshold, the model behaves
-// exactly like its base type with the same pathLossType.
+// has no effect on NTN links. Every other link is evaluated with the formulas
+// of ~StochasticChannelModel and the propagation study selected by
+// pathLossType, but its large-scale state is kept per link (below); with no
+// base station above the threshold, the model differs from its base type with
+// the same pathLossType only in that.
 //
 // The elevation-dependent table values are taken at the reference elevation
 // angle nearest to the actual one, as the report prescribes. Interference and
@@ -40,6 +41,17 @@ package simu5g.stack.phy.channelmodel;
 // fading, with integrated sampled Doppler phase for NTN links (satelliteDoppler).
 // LOS and shadowing are owned by the UE per (UE, platform) pair on the carrier;
 // DL CQI and reception also share fading and its integrated phase history.
+// The same holds for a terrestrial link: the UE's model keeps the LOS state
+// (dynamicLos/fixedLos), its redraw anchor and the shadowing of each (UE, base
+// station) pair and evaluates them whichever end asks, so that the base
+// station's DL CQI, the UE's reception and beacon measurements, the UL and the
+// interference that base station causes all see one realization, and a UE's
+// links to different base stations are independent. Jakes fading is keyed by
+// the same pair. A link without a UE identity (a background UE) keeps the
+// per-node state of ~StochasticChannelModel in the evaluating model, and the
+// background-cell interference path loss (enableExtCellLos) still reads the
+// per-node LOS entry of the evaluating model, which the per-link state leaves
+// unset (NLOS).
 //
 // This is a large-scale model with shared Rayleigh/Jakes fading, without the
 // report's complete section-6.7 models or a Rician LOS component. Sampled
@@ -81,6 +93,11 @@ package simu5g.stack.phy.channelmodel;
 //    zero between two position updates of a node;
 //  - the terrestrial links now use the study selected by pathLossType
 //    (TR 38.901 by default); NRChannelModel_Hybrid used TR 36.873;
+//  - the LOS state, shadowing and fading of a terrestrial link were kept per
+//    node by each end: the UE had one state for all its terrestrial links, and
+//    each base station drew its own LOS state for the UE. They now belong to
+//    the (UE, base station) pair: the UE keeps the LOS state, the shadowing and
+//    the DL fading, the base station the UL fading;
 //  - the tables are read at the nearest reference angle and the geometry is
 //    spherical; interpolateElevationTables = true and
 //    ntnGeometry = "flatElevationSphericalRange" reproduce 1.3.0 geometry, both the
@@ -182,6 +199,23 @@ simple NtnChannelModel extends StochasticChannelModel
         // model for a moving platform; 10 deg is the resolution of table 6.6.1-1
         // and what Simu5G 1.3.0 used)
         double losElevationDecorrelation @unit(deg) = default(10deg);
+
+        // Spatially consistent large-scale state, in the spirit of the spatial
+        // consistency procedure of TR 38.901 section 7.6.3 (UEs close together
+        // are blocked by the same buildings). With this set, the LOS state and
+        // the shadowing deviate of a UE's link to a base station or platform
+        // are fixed random values of that base station and of the
+        // correlationDistance x correlationDistance square of the ground the UE
+        // is in, and for an NTN link also of its elevation bin
+        // (losElevationDecorrelation wide). They are drawn from the run's seed
+        // set, the same on every carrier and in whatever order the links are
+        // evaluated, so UEs in one square share them and runs with the same seed
+        // set see the same field. The LOS state compares the square's value with
+        // the LOS probability at the actual distance or elevation; the values
+        // jump at the square edges instead of being re-drawn after
+        // correlationDistance of movement. Fast fading stays per UE. Background
+        // UEs are not affected. Equal in the UE and the base station.
+        bool spatialConsistency = default(false);
 
         // Physical platform gain, read from the platform model by all evaluators
         double antennaGainSatellite @unit(dBi) = default(25dBi);

@@ -57,6 +57,9 @@ void ConnectionControlUe::initialize(int stage)
         enableHandover_ = par("enableHandover");
         handoverDetachmentTime_ = par("handoverDetachmentTime").doubleValue();
         handoverAttachmentTime_ = par("handoverAttachmentTime").doubleValue();
+        handoverDelta_ = par("handoverDelta").doubleValue();
+        if (handoverDelta_ <= 0)
+            throw cRuntimeError("handoverDelta must be positive");
         const double oldFactor = par("hysteresisFactor").doubleValue();
         if (oldFactor != -1 && oldFactor != 0)
             throw cRuntimeError("hysteresisFactor is deprecated: configure handoverHysteresis in dB; only legacy 0 (zero margin) is supported");

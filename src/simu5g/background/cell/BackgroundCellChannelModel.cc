@@ -682,8 +682,10 @@ bool BackgroundCellChannelModel::computeDownlinkInterference(MacNodeId bgUeId, i
 
         numBands = std::min(numBands, interfChanModel->getNumBands());
         for (unsigned int i = 0; i < numBands; i++) {
-            // compute the number of occupied slot (unnecessary)
-            temp = enb->mac->getDlBandStatus(i);
+            // compute the number of occupied slot (unnecessary). The band is
+            // local to this carrier; the base station's allocator numbers bands
+            // across all of its carriers.
+            temp = enb->mac->getDlBandStatus(enb->mac->getCellInfo()->getCellwiseBand(carrierFrequency, i));
             if (temp != 0)
                 (*interference)[i] += dBmToLinear(txPwr - att); //(dBm-dB)=dBm
 

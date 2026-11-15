@@ -13,6 +13,8 @@
 #include "simu5g/stack/phy/channelmodel/NtnChannelModel.h"
 
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <limits>
 
 #include <inet/mobility/contract/IMobility.h>
@@ -27,6 +29,29 @@ using namespace inet;
 using namespace omnetpp;
 
 Define_Module(NtnChannelModel);
+
+namespace {
+
+// streams of the spatially consistent large-scale state (spatialConsistency)
+enum SpatialStream {
+    SPATIAL_TN_LOS = 1,
+    SPATIAL_TN_SHADOWING = 2,
+    SPATIAL_NTN_LOS = 3,
+    SPATIAL_NTN_SHADOWING = 4,
+    // offset of the second uniform of a normal deviate
+    SPATIAL_SECOND_UNIFORM = 1000,
+};
+
+// the splitmix64 finalizer: a bijective mix of a 64-bit word
+uint64_t mix64(uint64_t x)
+{
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+} // namespace
 
 namespace {
 
@@ -82,6 +107,11 @@ void NtnChannelModel::initialize(int stage)
         maxSatelliteSlantDistance_ = par("maxSatelliteSlantDistance");
         terrestrialMaxDistance_ = par("terrestrialMaxDistance");
         losElevationDecorrelation_ = par("losElevationDecorrelation");
+        spatialConsistency_ = par("spatialConsistency");
+        if (spatialConsistency_) {
+            const char *seedset = getEnvir()->getConfigEx()->getVariable(CFGVAR_SEEDSET);
+            spatialSeed_ = (seedset != nullptr) ? std::strtoull(seedset, nullptr, 10) : 0;
+        }
         antennaGainSatellite_ = par("antennaGainSatellite");
         antennaGainUeSatellite_ = par("antennaGainUeSatellite");
         satelliteDoppler_ = par("satelliteDoppler");
@@ -180,15 +210,15 @@ bool NtnChannelModel::isNtnLink(const RadioLink& link) const
 RadioLink NtnChannelModel::linkFor(UserControlInfo *lteInfo)
 {
     RadioLink link = StochasticChannelModel::linkFor(lteInfo);
-    // the channel state of an NTN link belongs to the (UE, platform) pair
-    if (isNtnLink(link)) {
-        // Initial candidate scans omit the destination in UserControlInfo, but
-        // the evaluating UE already has its actual PHY identity.
-        if (link.stateNodeId == NODEID_NONE && link.txIsBaseStation) {
-            link.stateNodeId = link.rxId = phy_->getMacNodeId();
-        }
-        link.stateKey = LinkKey(link.stateNodeId, link.cellId);
+    // Initial candidate scans omit the destination in UserControlInfo, but
+    // the evaluating UE already has its actual PHY identity.
+    if (link.stateNodeId == NODEID_NONE && link.txIsBaseStation) {
+        link.stateNodeId = link.rxId = phy_->getMacNodeId();
     }
+    // the channel state of an NTN link belongs to the (UE, platform) pair, and
+    // that of a terrestrial link of a UE to the (UE, base station) pair
+    if (isNtnLink(link) || (isUeOwned(link.stateNodeId) && link.cellId != NODEID_NONE))
+        link.stateKey = LinkKey(link.stateNodeId, link.cellId);
     return link;
 }
 
@@ -207,7 +237,7 @@ void NtnChannelModel::checkLinkParameters(const LinkKey& key, NtnChannelModel *u
     // describe their physical endpoints and may legitimately differ by node.
     for (const char *name : {"satelliteAltitudeThreshold", "ntnScenario", "ntnFrequencyBand", "ntnGeometry",
             "ntnLos", "minElevationAngle", "maxSatelliteSlantDistance", "losElevationDecorrelation",
-            "correlationDistance", "useTorus", "interpolateElevationTables", "scintillationLoss",
+            "spatialConsistency", "correlationDistance", "useTorus", "interpolateElevationTables", "scintillationLoss",
             "equatorialIonosphericScintillation", "zenithAtmosphericAttenuation", "shadowing",
             "fading", "fadingType", "numFadingPaths", "delayRms", "motionSource", "satelliteDoppler", "ntnPropagationDelay",
             "thermalNoise", "ueNoiseFigure", "bsNoiseFigure", "cableLoss"}) {
@@ -356,7 +386,70 @@ double NtnChannelModel::getAttenuation(const RadioLink& link)
            << link.txCoord.distance(link.rxCoord) << " m > terrestrialMaxDistance " << terrestrialMaxDistance_ << " m)" << endl;
         return ATT_OUT_OF_COVERAGE;
     }
-    return StochasticChannelModel::getAttenuation(link);
+    return getTerrestrialAttenuation(link);
+}
+
+double NtnChannelModel::getTerrestrialAttenuation(const RadioLink& link)
+{
+    const MacNodeId bsId = terrestrialBaseStationId(link);
+    if (spatialConsistency_ && isUeOwned(link.stateNodeId) && bsId != NODEID_NONE)
+        return getSpatialTerrestrialAttenuation(link, bsId);
+    NtnChannelModel *owner = (isUeOwned(link.stateNodeId) && bsId != NODEID_NONE)
+            ? findUeChannelModel(link.stateNodeId) : nullptr;
+    if (owner == nullptr)
+        return StochasticChannelModel::getAttenuation(link);
+
+    // The UE's model holds the LOS state, its redraw anchor and the shadowing
+    // of the link in its own maps, for every evaluator of the link
+    RadioLink owned = link;
+    owned.stateKey = LinkKey(link.stateNodeId, bsId);
+    owned.useUeSideMaps = false;
+    if (owner == this)
+        return StochasticChannelModel::getAttenuation(owned);
+
+    checkTerrestrialLinkParameters(owned.stateKey, owner);
+    const double attenuation = owner->StochasticChannelModel::getAttenuation(owned);
+    // the position history of this model still defines the UE speed here
+    updatePositionHistory(link.stateNodeId, link.stateCoord);
+    EV << "NtnChannelModel::getAttenuation - terrestrial link " << owned.stateKey
+       << " evaluated with the state held by UE " << link.stateNodeId << ": " << attenuation << " dB" << endl;
+    return attenuation;
+}
+
+MacNodeId NtnChannelModel::terrestrialBaseStationId(const RadioLink& link)
+{
+    if (link.cellId != NODEID_NONE)
+        return link.cellId;
+    // cellularLink() with UL: the local module is the base station
+    if (!link.txIsBaseStation)
+        return phy_->getMacNodeId();
+    // cellularLink() with DL: the local module is the UE, and only the position
+    // of the base station is known
+    return NODEID_NONE;
+}
+
+NtnChannelModel *NtnChannelModel::findUeChannelModel(MacNodeId ueId)
+{
+    if (phy_->getMacNodeId() == ueId)
+        return this;
+    auto *uePhy = dynamic_cast<PhyBase *>(binder_->getPhyByNodeId(ueId));
+    return uePhy != nullptr ? dynamic_cast<NtnChannelModel *>(uePhy->getChannelModel(carrierFrequency_)) : nullptr;
+}
+
+void NtnChannelModel::checkTerrestrialLinkParameters(const LinkKey& key, NtnChannelModel *ue)
+{
+    if (!checkedTerrestrialLinks_.insert(key).second)
+        return;
+    for (const char *name : {"pathLossType", "scenario", "nodebHeight", "ueHeight", "buildingHeight", "streetWidth",
+            "insideBuilding", "useBuildingPenetrationHighLossModel", "tolerateMaxDistViolation", "useTorus",
+            "dynamicLos", "fixedLos", "correlationDistance", "shadowing", "motionSource", "spatialConsistency"}) {
+        if (ue->par(name).str() != par(name).str())
+            throw cRuntimeError("NtnChannelModel: inconsistent '%s' for terrestrial link [%d,%d] on %g GHz: UE %s, "
+                                "base station %s. The UE's channel model evaluates the large-scale state of its "
+                                "terrestrial links for both ends, so give both the same value",
+                                name, (int)num(key.a), (int)num(key.b), carrierFrequencyGHz_,
+                                ue->par(name).str().c_str(), par(name).str().c_str());
+    }
 }
 
 bool NtnChannelModel::isInCoverage(UserControlInfo *lteInfo)
@@ -423,7 +516,16 @@ double NtnChannelModel::getNtnAttenuation(const RadioLink& link)
         return ATT_OUT_OF_COVERAGE;
     }
 
-    const bool los = owner->computeNtnLos(key, ueCoord, geometry.elevation);
+    // spatialConsistency: the state of the UE's square and elevation bin
+    const bool spatial = spatialConsistency_ && isUeOwned(link.stateNodeId);
+    const int elevationBin = spatial ? static_cast<int>(std::floor(geometry.elevation / losElevationDecorrelation_)) : 0;
+    bool los;
+    if (spatial)
+        los = ntnDynamicLos_
+                ? spatialUniform(SPATIAL_NTN_LOS, bsId, ueCoord, elevationBin) <= ntnPathLoss_->losProbability(geometry.elevation)
+                : ntnFixedLos_;
+    else
+        los = owner->computeNtnLos(key, ueCoord, geometry.elevation);
 
     // FSPL + CL + PL_g + PL_s
     const double pathLoss = ntnPathLoss_->pathLoss(geometry, los);
@@ -434,8 +536,10 @@ double NtnChannelModel::getNtnAttenuation(const RadioLink& link)
     double shadowing = 0.0;
     if (num(link.stateNodeId) < BGUE_MIN_ID && shadowing_) {
         const double sigma = ntnPathLoss_->shadowingStdDev(geometry.elevation, los);
-        shadowing = sigma * computeNtnShadowingDeviate(key, link.stateNodeId,
-                getNodeTravelledDistance(link.stateNodeId), link.useUeSideMaps);
+        shadowing = sigma * (spatial
+                ? spatialNormal(SPATIAL_NTN_SHADOWING, bsId, ueCoord, elevationBin)
+                : computeNtnShadowingDeviate(key, link.stateNodeId,
+                        getNodeTravelledDistance(link.stateNodeId), link.useUeSideMaps));
         attenuation += shadowing;
     }
 
@@ -581,6 +685,59 @@ double NtnChannelModel::radialSpeed(const Coord& ueCoord, const Coord& bsCoord,
             : 0.0;
     return std::fabs(pathLossModel.slantRangeRate(horizontalDistance, displacement.z,
             horizontalDistanceRate, relativeVelocity.z));
+}
+
+double NtnChannelModel::spatialUniform(int stream, MacNodeId bsId, const Coord& ueCoord, int elevationBin) const
+{
+    const int64_t ix = static_cast<int64_t>(std::floor(ueCoord.x / correlationDistance_));
+    const int64_t iy = static_cast<int64_t>(std::floor(ueCoord.y / correlationDistance_));
+    uint64_t h = mix64(spatialSeed_);
+    h = mix64(h ^ static_cast<uint64_t>(stream));
+    h = mix64(h ^ static_cast<uint64_t>(num(bsId)));
+    h = mix64(h ^ static_cast<uint64_t>(ix));
+    h = mix64(h ^ static_cast<uint64_t>(iy));
+    h = mix64(h ^ static_cast<uint64_t>(static_cast<int64_t>(elevationBin)));
+    // the top 53 bits, centred in their interval: strictly inside (0, 1)
+    return (static_cast<double>(h >> 11) + 0.5) / 9007199254740992.0;
+}
+
+double NtnChannelModel::spatialNormal(int stream, MacNodeId bsId, const Coord& ueCoord, int elevationBin) const
+{
+    const double u1 = spatialUniform(stream, bsId, ueCoord, elevationBin);
+    const double u2 = spatialUniform(stream + SPATIAL_SECOND_UNIFORM, bsId, ueCoord, elevationBin);
+    return std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * M_PI * u2);
+}
+
+double NtnChannelModel::getSpatialTerrestrialAttenuation(const RadioLink& link, MacNodeId bsId)
+{
+    checkSpatialConsistency(link.stateNodeId);
+    const double d3D = link.txCoord.distance(link.rxCoord);
+    const double d2D = getTwoDimDistance(link.txCoord, link.rxCoord);
+    const bool los = dynamicLos_
+            ? spatialUniform(SPATIAL_TN_LOS, bsId, link.stateCoord, 0) <= pathLoss_->computeLosProbability(d3D, d2D)
+            : fixedLos_;
+    double attenuation = computePathLoss(d3D, d2D, los);
+    double shadowing = 0.0;
+    if (shadowing_) {
+        shadowing = pathLoss_->getShadowingStdDev(d3D, d2D, los) * spatialNormal(SPATIAL_TN_SHADOWING, bsId, link.stateCoord, 0);
+        attenuation += shadowing;
+    }
+    // the position history defines the UE speed, so it is kept current
+    updatePositionHistory(link.stateNodeId, link.stateCoord);
+    EV << "NtnChannelModel::getAttenuation - terrestrial link [" << num(link.stateNodeId) << "," << num(bsId)
+       << "] with the spatially consistent state of its square: " << (los ? "LOS" : "NLOS") << ", SF " << shadowing
+       << " dB -> attenuation " << attenuation << " dB" << endl;
+    return attenuation;
+}
+
+void NtnChannelModel::checkSpatialConsistency(MacNodeId ueId)
+{
+    if (!spatialCheckedUes_.insert(ueId).second)
+        return;
+    NtnChannelModel *ue = findUeChannelModel(ueId);
+    if (ue != nullptr && ue->spatialConsistency_ != spatialConsistency_)
+        throw cRuntimeError("NtnChannelModel: inconsistent 'spatialConsistency' for UE %d on %g GHz: give the UE "
+                            "and the base stations the same value", static_cast<int>(num(ueId)), carrierFrequencyGHz_);
 }
 
 } //namespace
