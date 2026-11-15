@@ -64,10 +64,10 @@ class ConnectionControlUe : public ConnectionControlBase
     bool forcedDetachment_ = false;
 
     /**
-     * Deferred decision/DC coordination interval, separate from time-to-trigger.
-     * It batches simultaneous arrivals only; flight time can separate beacons.
+     * Deferred decision/DC coordination interval, separate from time-to-trigger
+     * (the handoverDelta parameter). It batches the beacons of one round; with
+     * flight time it must exceed the largest one-way delay of a beacon.
      */
-    // TODO: bring it to ned par!
     double handoverDelta_ = 0.00001;
 
     // Time for completion of the handover procedure

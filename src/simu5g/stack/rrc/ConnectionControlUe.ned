@@ -47,6 +47,16 @@ simple ConnectionControlUe like IConnectionControl
         double handoverDetachmentTime @unit(s) = default(handoverLatency > 0s ? handoverLatency/2 : 25ms);
         double handoverAttachmentTime @unit(s) = default(handoverLatency > 0s ? handoverLatency-handoverDetachmentTime : handoverDetachmentTime);
 
+        // Time from the beacon that triggers a handover decision to its
+        // execution, when the decision is evaluated again with the latest
+        // measurements. All cells send their beacons at the same instants, so it
+        // only has to gather the beacons of one round: the default (10 us)
+        // assumes they arrive together. With propagation delay (NTN links,
+        // about 2 ms from 600 km overhead, more at low elevation) it must exceed
+        // the largest one-way delay, or a fresh terrestrial measurement is
+        // compared with a satellite one from the previous round.
+        double handoverDelta @unit(s) = default(10us);
+
         // Whether minRssi is taken from PhyPisaData instead of the minRssi parameter
         bool minRssiDefault = default(true);
 

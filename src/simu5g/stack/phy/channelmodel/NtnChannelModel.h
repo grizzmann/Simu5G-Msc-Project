@@ -27,12 +27,22 @@ using namespace omnetpp;
  * Mixed terrestrial/NTN channel with the large-scale terms of 3GPP TR 38.811
  * v15.4.0 section 6.6 and the shared Simu5G reception/fading abstraction.
  * Base stations strictly above satelliteAltitudeThreshold select NTN;
- * terrestrial propagation and fading retain the base model's behavior.
+ * terrestrial links use the base model's propagation and fading formulas.
  *
  * The UE owns LOS, its movement/elevation redraw anchors and the normalized
  * shadowing deviate for each (UE, platform, carrier) link. CQI, reception and
  * interference consult that same large-scale state. Fixed LOS is the default;
  * dynamic mode draws from table 6.6.1-1. Temporal rules remain modeling choices.
+ *
+ * The UE also owns the large-scale state of each of its terrestrial links, one
+ * per (UE, base station, carrier): the base model's LOS state, its redraw
+ * anchor and its shadowing, which the UE's channel model evaluates whichever
+ * end asks (getTerrestrialAttenuation()). A base station's DL CQI, the UE's
+ * reception and beacon measurements, the UL and the interference that base
+ * station causes therefore use one realization per link, and the links of a
+ * UE to different base stations are independent. Their Jakes fading is keyed
+ * by the same pair. A link without a UE identity (a background UE) keeps the
+ * base model's per-node state in the evaluating model.
  *
  * getAttenuation() returns propagation plus shadowing. Antenna gains come from
  * the actual platform's antennaGainSatellite and actual UE's
@@ -94,6 +104,15 @@ class NtnChannelModel : public StochasticChannelModel
 
     bool ntnPropagationDelay_ = true;
 
+    // spatially consistent large-scale state (spatialConsistency): the LOS
+    // state and shadowing deviate of a UE's link are functions of the base
+    // station, the ground square of the UE and (NTN) the elevation bin, hashed
+    // from the run's seed set
+    bool spatialConsistency_ = false;
+    uint64_t spatialSeed_ = 0;
+    // UEs whose channel model has been checked to use the same setting
+    std::set<MacNodeId> spatialCheckedUes_;
+
     // Owned by the UE on this carrier, for every evaluator of this physical
     // link. The redraw anchors belong to the same owner as the random draw.
     struct LosState {
@@ -117,6 +136,8 @@ class NtnChannelModel : public StochasticChannelModel
     std::set<MacNodeId> checkedUes_;
     // terrestrial base stations whose coverage limit has been compared with this model's
     std::set<MacNodeId> checkedCells_;
+    // terrestrial links whose parameters have been compared with those of their UE's model
+    std::set<LinkKey> checkedTerrestrialLinks_;
 
   public:
     ~NtnChannelModel() override;
@@ -193,7 +214,9 @@ class NtnChannelModel : public StochasticChannelModel
   protected:
     /*
      * The base-class link, keyed by the (UE, base station) pair if the base
-     * station is an NTN platform.
+     * station is an NTN platform or the UE has an identity (isUeOwned()). The
+     * link of an initial cell scan, which gives no destination, is the
+     * evaluating UE's.
      */
     RadioLink linkFor(UserControlInfo *lteInfo) override;
 
@@ -241,10 +264,71 @@ class NtnChannelModel : public StochasticChannelModel
     virtual double getNtnAttenuation(const RadioLink& link);
 
     /*
+     * The attenuation of a terrestrial link within coverage: the base model's,
+     * evaluated by the channel model of the link's UE with the state it holds
+     * for the (UE, base station) pair (see the class comment). A link without a
+     * UE identity, one whose base station is not known (terrestrialBaseStationId()),
+     * and one whose UE has no NtnChannelModel on this carrier are evaluated here
+     * with this model's state, as by the base model.
+     */
+    virtual double getTerrestrialAttenuation(const RadioLink& link);
+
+    /*
+     * The base station of a terrestrial link: its cellId, or, for a link built by
+     * cellularLink() with UL, the local module; NODEID_NONE for one built by
+     * cellularLink() with DL, which gives only the position of the base station.
+     */
+    MacNodeId terrestrialBaseStationId(const RadioLink& link);
+
+    /*
+     * The channel model of a UE on this carrier if it is an NtnChannelModel,
+     * nullptr otherwise or if the UE is not found.
+     */
+    NtnChannelModel *findUeChannelModel(MacNodeId ueId);
+
+    /*
+     * The UE's channel model evaluates the large-scale terms of a terrestrial
+     * link for both ends, with its own parameters: the first time this model
+     * (a base station's) evaluates the link, the parameters of those terms must
+     * equal the UE model's (throws otherwise).
+     */
+    void checkTerrestrialLinkParameters(const LinkKey& key, NtnChannelModel *ue);
+
+    /*
      * The standard normal deviate of the shadowing of an NTN link; see the class
      * comment.
      */
     virtual double computeNtnShadowingDeviate(const LinkKey& key, MacNodeId ueId, double travelledDistance, bool useUeSideMaps);
+
+    /*
+     * spatialConsistency: a uniform deviate in (0, 1) that depends only on the
+     * run's seed set, the stream (LOS or shadowing, terrestrial or NTN), the base
+     * station, the correlationDistance square of the ground containing the UE
+     * position, and the elevation bin (0 for terrestrial links). Every
+     * evaluator of the link, on every carrier, gets the same value, whatever the
+     * order of the evaluations.
+     */
+    double spatialUniform(int stream, MacNodeId bsId, const inet::Coord& ueCoord, int elevationBin) const;
+
+    /*
+     * spatialConsistency: a standard normal deviate with the same dependencies
+     * as spatialUniform() (Box-Muller from two of its streams).
+     */
+    double spatialNormal(int stream, MacNodeId bsId, const inet::Coord& ueCoord, int elevationBin) const;
+
+    /*
+     * spatialConsistency: the attenuation of a terrestrial link of a UE, with
+     * the LOS state and the shadowing drawn by spatialUniform()/spatialNormal()
+     * for the UE's position, evaluated with the base model's formulas.
+     */
+    double getSpatialTerrestrialAttenuation(const RadioLink& link, MacNodeId bsId);
+
+    /*
+     * spatialConsistency: the UE's channel model must use the same setting as
+     * this one, or the two ends of its links would see different states
+     * (throws otherwise; checked once per UE).
+     */
+    void checkSpatialConsistency(MacNodeId ueId);
 
     /*
      * The channel model of a UE on this carrier, which must be an
