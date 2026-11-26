@@ -48,8 +48,13 @@ using namespace omnetpp;
  * the actual platform's antennaGainSatellite and actual UE's
  * antennaGainUeSatellite through configureAntennaGains(), including ordinary
  * interference budgets. Other propagation/state settings must agree between
- * endpoints; mismatches are rejected. Platform antennas must be OMNI here;
- * these constant gains do not implement the report's beam patterns.
+ * endpoints; mismatches are rejected. Platform antennas must be OMNI here. The
+ * platform gain is constant unless the platform's satelliteBeamwidth is set:
+ * then antennaGainSatellite is the bore-sight gain of a beam pointing at the
+ * platform's nadir, and the normalized pattern of TR 38.811 v15.4.0 section
+ * 6.4.1 at the angle between the nadir and the UE is added to it on every
+ * path that obtains the gains here (received power, beacons, CQI and
+ * interference).
  *
  * The default assumes a compensated common satellite shift: the Jakes paths
  * of an NTN link turn with the reported displacement of the UE, as those of a
@@ -98,6 +103,10 @@ class NtnChannelModel : public StochasticChannelModel
     // antenna gains of the NTN link budget (dBi)
     double antennaGainSatellite_ = 0;
     double antennaGainUeSatellite_ = 0;
+
+    // ka of the section-6.4.1 pattern of this platform's antenna, from
+    // satelliteBeamwidth; negative: constant gain antennaGainSatellite_
+    double satelliteBeamKa_ = -1;
 
     // use the relative radial speed of the platform as the Jakes Doppler speed
     bool satelliteDoppler_ = false;
@@ -162,6 +171,15 @@ class NtnChannelModel : public StochasticChannelModel
     bool isInCoverage(UserControlInfo *lteInfo) override;
 
     void configureAntennaGains(RadioLink& link) override;
+
+    /*
+     * Normalized gain (dB, at most 0) of this platform's antenna towards the UE
+     * end of an NTN link: the section-6.4.1 pattern (satelliteBeamKa_) at the
+     * nadir angle of the link (Tr38811PathLossModel::nadirAngle()). Only for a
+     * platform with satelliteBeamwidth set.
+     */
+    double satelliteBeamGain(const RadioLink& link);
+
     simtime_t getPropagationDelay(const RadioLink& link) override;
     bool mayAddPropagationDelay() const override;
 

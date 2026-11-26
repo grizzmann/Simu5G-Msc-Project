@@ -206,6 +206,40 @@ class Tr38811PathLossModel : public PathLossModel
     static bool isCovered(const LinkGeometry& geometry, double minElevation, double maxSlantRange);
 
     /*
+     * Normalized gain (linear, at most 1) of the satellite antenna pattern of
+     * section 6.4.1, a typical reflector antenna with a circular aperture:
+     *
+     *   G(theta) = 1                                          for theta = 0
+     *   G(theta) = 4 |J1(ka sin(theta)) / (ka sin(theta))|^2   for 0 < |theta| <= 90 deg
+     *
+     * with theta (degrees) the angle from the bore sight of the main beam, J1
+     * the Bessel function of the first kind and first order, a the radius of
+     * the circular aperture and k = 2 pi f / c; the report notes that ka, the
+     * number of wavelengths in the circumference of the aperture, is
+     * independent of the operating frequency. The gain is 0 at the zeros of J1.
+     */
+    static double satelliteAntennaPattern(double offBoresight, double ka);
+
+    /*
+     * The ka of satelliteAntennaPattern() for a main beam beamwidth (degrees)
+     * wide between its two -3 dB points: ka = x / sin(beamwidth / 2), with x
+     * the argument at which (2 J1(x) / x)^2 = 1/2 (x = 1.6163). beamwidth must
+     * be in (0, 180) degrees.
+     */
+    static double kaOfBeamwidth(double beamwidth);
+
+    /*
+     * Angle (degrees) at the platform between its nadir and the direction of
+     * the terminal, for a link of this model's geometry: with SPHERICAL, the
+     * law of sines in the triangle of the Earth's centre, the terminal on the
+     * surface and the platform h0 above it, sin(eta) = R cos(alpha) / (R + h0);
+     * with FLAT and FLAT_ELEVATION_SPHERICAL_RANGE, whose elevation is that of
+     * the flat playground, 90 deg - alpha. It is the off-bore-sight angle of
+     * satelliteAntennaPattern() for a beam pointing at the nadir.
+     */
+    double nadirAngle(const LinkGeometry& geometry) const;
+
+    /*
      * Signed time derivative of computeGeometry(...).slantRange, in m/s, for
      * every geometry. The distance and height are in meters; their rates are in
      * m/s in the same playground coordinates. Positive means the link is

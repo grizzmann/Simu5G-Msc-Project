@@ -57,7 +57,10 @@ package simu5g.stack.phy.channelmodel;
 // report's complete section-6.7 models or a Rician LOS component. Sampled
 // frequencies are integrated for NTN phase, but section 6.8.1's complete
 // time-varying NTN channel and receiver tracking are not implemented. Faraday
-// rotation, weather loss and satellite beam patterns remain outside scope.
+// rotation and weather loss remain outside scope. The satellite antenna is a
+// constant gain, or with satelliteBeamwidth the pattern of section 6.4.1 of
+// one beam pointing at the platform's nadir; multi-beam layouts, beam steering
+// and frequency reuse between beams are not modelled.
 // ntnPropagationDelay adds service-link flight time on the actual PHY paths.
 //
 // Use it on both ends of every NTN link: the base-station NIC (channelModelType)
@@ -217,8 +220,26 @@ simple NtnChannelModel extends StochasticChannelModel
         // UEs are not affected. Equal in the UE and the base station.
         bool spatialConsistency = default(false);
 
-        // Physical platform gain, read from the platform model by all evaluators
+        // Physical platform gain, read from the platform model by all evaluators:
+        // the constant gain of the platform antenna, or with satelliteBeamwidth
+        // its gain at the bore sight
         double antennaGainSatellite @unit(dBi) = default(25dBi);
+        // Satellite antenna pattern of TR 38.811 v15.4.0 section 6.4.1: the
+        // full width (degrees) of the main beam between its two -3 dB points,
+        // from which the pattern's ka follows (Tr38811PathLossModel::
+        // kaOfBeamwidth(); ka does not depend on the carrier, as the report
+        // notes). The beam points at the platform's nadir and moves with it;
+        // the normalized pattern 4 |J1(ka sin(eta)) / (ka sin(eta))|^2 at the
+        // angle eta between the nadir and the UE is added to
+        // antennaGainSatellite in both directions, for the received power, the
+        // beacons, the CQI and the interference the platform causes or
+        // receives. For example, 4.4127deg is the 3 dB beamwidth that TR 38.821
+        // table 6.1.1.1-1 gives with a 30 dBi maximum gain for a 50 km beam of
+        // a LEO satellite at 600 km in the S band. Read from the platform
+        // model, as antennaGainSatellite. Negative (the default): constant
+        // gain. It does not change the coverage, which minElevationAngle and
+        // maxSatelliteSlantDistance define.
+        double satelliteBeamwidth @unit(deg) = default(-1deg);
         // Physical terminal gain, read from the actual UE model
         double antennaGainUeSatellite @unit(dBi) = default(5dBi);
 

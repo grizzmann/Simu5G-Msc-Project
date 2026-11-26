@@ -537,7 +537,9 @@ spherical radial speed of a static UE in the orbital plane against
 
 The actual platform's `antennaGainSatellite` and actual UE's
 `antennaGainUeSatellite` determine the link gains. Other copies are ignored.
-Gains remain constant, without satellite Bessel beams or UE pointing patterns.
+Gains remain constant by default, without UE pointing patterns. The platform's
+optional `satelliteBeamwidth` adds the section-6.4.1 Bessel pattern of one beam
+pointing at its nadir (see the user guide); it is off by default.
 
 Geometry, LOS, attenuation, shadowing, fading, noise/cable and flight-time
 settings must agree between physical peers. The implementation rejects

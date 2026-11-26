@@ -135,6 +135,43 @@ bool Tr38811PathLossModel::isCovered(const LinkGeometry& geometry, double minEle
     return !(geometry.elevation < minElevation) && !(maxSlantRange >= 0 && geometry.slantRange > maxSlantRange);
 }
 
+double Tr38811PathLossModel::satelliteAntennaPattern(double offBoresight, double ka)
+{
+    if (std::fabs(offBoresight) > 90.0)
+        throw cRuntimeError("Tr38811PathLossModel: the satellite antenna pattern of section 6.4.1 is defined up to "
+                            "90 degrees from the bore sight, not at %g degrees", offBoresight);
+    const double x = ka * std::sin(deg2rad(std::fabs(offBoresight)));
+    // 2 J1(x) / x = 1 - x^2 / 8 + O(x^4): 1 to double precision below 1e-8
+    if (x < 1e-8)
+        return 1.0;
+    const double amplitude = 2.0 * ::j1(x) / x;
+    return amplitude * amplitude;
+}
+
+double Tr38811PathLossModel::kaOfBeamwidth(double beamwidth)
+{
+    if (!(beamwidth > 0.0 && beamwidth < 180.0))
+        throw cRuntimeError("Tr38811PathLossModel: the 3 dB beamwidth of a satellite antenna must be in (0, 180) "
+                            "degrees, not %g", beamwidth);
+    // the half-power argument of the main lobe, by bisection: (2 J1(x) / x)^2
+    // decreases from 1 at x = 0 to 0 at the first zero of J1 (3.83), and is
+    // 0.79 at x = 1 and 0.33 at x = 2
+    double lo = 1.0, hi = 2.0;
+    for (int i = 0; i < 200 && hi - lo > 1e-15; i++) {
+        const double mid = 0.5 * (lo + hi);
+        const double amplitude = 2.0 * ::j1(mid) / mid;
+        (amplitude * amplitude > 0.5 ? lo : hi) = mid;
+    }
+    return 0.5 * (lo + hi) / std::sin(deg2rad(beamwidth / 2.0));
+}
+
+double Tr38811PathLossModel::nadirAngle(const LinkGeometry& geometry) const
+{
+    if (config_.geometry == SPHERICAL)
+        return rad2deg(std::asin(EARTH_RADIUS * std::cos(deg2rad(geometry.elevation)) / (EARTH_RADIUS + geometry.platformHeight)));
+    return 90.0 - geometry.elevation;
+}
+
 Tr38811PathLossModel::LinkGeometry Tr38811PathLossModel::computeGeometry(double horizontalDistance, double heightDifference) const
 {
     LinkGeometry geometry;

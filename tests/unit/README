@@ -5,6 +5,9 @@ NtnDopplerPhase checks numerical phase accumulation against analytic constant
 frequency, chirp and closest-approach integrals at different time origins.
 NtnCoverage checks the coverage footprint of an NTN platform (the minimum
 elevation and the maximum slant range) against closed-form radii on a sphere.
+NtnSatelliteBeam checks the satellite antenna pattern of TR 38.811 v15.4.0
+section 6.4.1, its ka from a 3 dB beamwidth and the nadir angle of a link
+against Bessel's integral and closed-form geometry.
 NtnDopplerSpeed and Tr38811PathLoss cover the geometry and propagation
 formulas; NtnDopplerSpeed also compares the spherical radial speed of a static
 UE with the satellite Doppler formula v_sat (R/(R+h)) cos(alpha) of TR 38.811

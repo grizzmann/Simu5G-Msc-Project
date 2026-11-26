@@ -79,6 +79,38 @@ on its physical endpoint; copies of that gain on another endpoint are ignored.
 For example, changing only the platform gain from 30 to 40 dBi now raises both
 its predicted DL CQI power and actual received power by 10 dB.
 
+### Satellite antenna pattern
+
+By default the platform gain is constant in every direction. Setting the
+platform's `satelliteBeamwidth` (the full width of the main beam between its
+two -3 dB points) gives the platform antenna the normalized pattern of
+TR 38.811 v15.4.0 section 6.4.1, a reflector with a circular aperture:
+
+```text
+G(theta) = 4 |J1(ka sin(theta)) / (ka sin(theta))|^2    (1 at theta = 0)
+ka = 1.6163 / sin(satelliteBeamwidth / 2)
+```
+
+`antennaGainSatellite` is then the bore-sight gain. The beam points at the
+platform's nadir and moves with it (an Earth-moving beam), and theta is the
+angle at the platform between its nadir and the UE
+(`Tr38811PathLossModel::nadirAngle()`: the law of sines on the sphere with
+`ntnGeometry="spherical"`, 90 deg minus the flat elevation otherwise). ka does
+not depend on the carrier, as the report notes, so one beamwidth serves every
+carrier of the platform. The pattern is added to the platform gain in
+`configureAntennaGains()`, in both directions, which every received-power,
+beacon, CQI and interference budget of a link to the platform goes through.
+For a platform at 600 km, `satelliteBeamwidth = 4.4127deg` (the 3 dB
+beamwidth TR 38.821 table 6.1.1.1-1 gives with a 30 dBi maximum gain for a
+50 km LEO beam in the S band) is -3 dB 23.1 km from the sub-platform point,
+-21.7 dB at 50 km and -40 dB at 100 km, with nulls between its sidelobes. The
+pattern does not change coverage: without a slant range limit, every platform
+above `minElevationAngle` stays selectable and interferes through the
+pattern. One beam per platform is modelled; multi-beam layouts, beam steering
+and frequency reuse between beams are not. `NtnSatelliteBeam` checks the
+formula, the beamwidth conversion and the nadir angle against independent
+references.
+
 ## Geometry and the meaning of mobility speed
 
 | `ntnGeometry` | Elevation and path-loss range | Satellite Doppler speed |
@@ -283,7 +315,8 @@ With `scintillationLoss = true`:
 | `equatorialIonosphericScintillation` | false | Enable equatorial ionospheric baseline below 6 GHz. |
 | `zenithAtmosphericAttenuation` | 0 dB | External gas-loss input; zero disables the term. |
 | `losElevationDecorrelation` | 10 degrees | Elevation change since the last LOS draw that triggers a redraw. |
-| `antennaGainSatellite` | 25 dBi | Constant gain read from the physical platform. |
+| `antennaGainSatellite` | 25 dBi | Gain read from the physical platform: constant, or the bore-sight gain with `satelliteBeamwidth`. |
+| `satelliteBeamwidth` | -1 degree | 3 dB beamwidth of the platform's section-6.4.1 antenna pattern, nadir-pointing; negative keeps the constant gain. Read from the physical platform. |
 | `antennaGainUeSatellite` | 5 dBi | Constant gain read from the physical UE. |
 | `minElevationAngle` | 10 degrees | Links to a platform seen below this elevation are out of coverage (999 dB); see [Coverage of the cells](#coverage-of-the-cells). |
 | `maxSatelliteSlantDistance` | -1 m | Optional platform slant-range cutoff; negative disables it. Must agree between UE and platform. |
@@ -828,7 +861,9 @@ delivery during the transition itself.
 
 The current study excludes background UEs. Known background-only limitations
 are recorded in the audit rather than silently expanding this implementation.
-The model also omits satellite/UE antenna patterns, polarization/Faraday
+The model also omits UE antenna patterns, multi-beam satellite layouts (it has
+only the optional section-6.4.1 pattern of one nadir beam per platform),
+polarization/Faraday
 rotation, a full ECEF orbit model, feeder links and full NTN PHY/protocol
 adaptations. Passing the formula tests and demonstrations does not establish
 complete TR 38.811 compliance or statistical calibration.

@@ -12,6 +12,7 @@
 
 #include "simu5g/stack/phy/channelmodel/NtnChannelModel.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -114,6 +115,10 @@ void NtnChannelModel::initialize(int stage)
         }
         antennaGainSatellite_ = par("antennaGainSatellite");
         antennaGainUeSatellite_ = par("antennaGainUeSatellite");
+        // a negative beamwidth keeps the constant gain; kaOfBeamwidth() rejects
+        // 0 and 180 degrees or more
+        const double satelliteBeamwidth = par("satelliteBeamwidth");
+        satelliteBeamKa_ = satelliteBeamwidth < 0 ? -1 : Tr38811PathLossModel::kaOfBeamwidth(satelliteBeamwidth);
         satelliteDoppler_ = par("satelliteDoppler");
         ntnPropagationDelay_ = par("ntnPropagationDelay");
 
@@ -257,10 +262,28 @@ void NtnChannelModel::configureAntennaGains(RadioLink& link)
         return;
     auto *platform = platformChannelModel(resolveBaseStationId(link));
     auto *ue = ueOwner(link.stateNodeId);
-    const double satelliteGain = platform->antennaGainSatellite_;
+    // the platform's antenna, in both directions (reciprocity): its bore-sight
+    // gain, and with satelliteBeamwidth the pattern towards the UE
+    double satelliteGain = platform->antennaGainSatellite_;
+    if (platform->satelliteBeamKa_ > 0)
+        satelliteGain += platform->satelliteBeamGain(link);
     const double terminalGain = ue->antennaGainUeSatellite_;
     link.txAntennaGain = link.txIsBaseStation ? satelliteGain : terminalGain;
     link.rxAntennaGain = link.txIsBaseStation ? terminalGain : satelliteGain;
+}
+
+double NtnChannelModel::satelliteBeamGain(const RadioLink& link)
+{
+    Coord ueCoord, bsCoord;
+    getEndpoints(link, ueCoord, bsCoord);
+    const auto geometry = ntnPathLoss_->computeGeometry(getTwoDimDistance(ueCoord, bsCoord), bsCoord.z - ueCoord.z);
+    const double eta = ntnPathLoss_->nadirAngle(geometry);
+    const double pattern = Tr38811PathLossModel::satelliteAntennaPattern(eta, satelliteBeamKa_);
+    // exactly 0 only at a zero of J1; the smallest positive double keeps the
+    // budget finite there (about -3077 dB, no power)
+    const double gain = 10.0 * std::log10(std::max(pattern, std::numeric_limits<double>::min()));
+    EV << "NtnChannelModel::satelliteBeamGain - nadir angle " << eta << " deg, normalized pattern " << gain << " dB" << endl;
+    return gain;
 }
 
 simtime_t NtnChannelModel::getPropagationDelay(const RadioLink& link)

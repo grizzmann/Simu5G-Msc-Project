@@ -1,0 +1,165 @@
+%description:
+
+Satellite antenna pattern of 3GPP TR 38.811 v15.4.0 section 6.4.1, a reflector
+antenna with a circular aperture, as Tr38811PathLossModel implements it for
+NtnChannelModel's satelliteBeamwidth:
+
+  G(theta) = 1                                          theta = 0
+  G(theta) = 4 |J1(ka sin(theta)) / (ka sin(theta))|^2   0 < |theta| <= 90 deg
+
+The references below do not use the model or the C library's j1(): J1 is
+Bessel's integral J1(x) = (1 / 2 pi) int_0^2pi cos(tau - x sin(tau)) dtau,
+summed with the trapezoidal rule, which converges exponentially for this
+smooth periodic integrand, and the constants are the known zeros of J1 and J2.
+
+- satelliteAntennaPattern() against the integral at angles across the main
+  lobe and the first sidelobes, for the ka of Figure 6.4.1-1 (an aperture
+  radius of 10 wavelengths, ka = 20 pi) and of a 4.4127 degree beam;
+- 0 dB at the bore sight, -3.0103 dB at half the 3 dB beamwidth, the nulls
+  at the first two zeros of J1 (3.8317, 7.0156), and the first sidelobe,
+  at the first zero of J2 (5.1356), 17.57 dB below the bore sight;
+- kaOfBeamwidth(): the half-power argument of the integral over the sine of
+  half the beamwidth, and a round trip through the beamwidth of ka = 20 pi;
+- nadirAngle(): with the spherical geometry, the angle at the platform in the
+  triangle of the Earth's centre, the terminal and the platform, from the
+  central angle gamma, tan(eta) = R sin(gamma) / (R + h0 - R cos(gamma)) (not
+  the law of sines the model uses); with both flat geometries,
+  atan(d / h0);
+- the rejection of a beamwidth of 0 or 180 degrees and of an angle beyond 90
+  degrees from the bore sight.
+
+%includes:
+#include <functional>
+#include "PathLossTestUtil.h"
+#include "simu5g/stack/phy/channelmodel/Tr38811PathLossModel.h"
+
+%global:
+using namespace simu5g;
+using namespace simu5g::unittest;
+
+typedef Tr38811PathLossModel M;
+
+static const double R = 6371000.0;
+static const double DEG = M_PI / 180.0;
+
+// J1 from Bessel's integral by the trapezoidal rule over one period: 1024
+// points are far more than the arguments used here (below 63) need
+static double integralJ1(double x)
+{
+    const int n = 1024;
+    double sum = 0.0;
+    for (int k = 0; k < n; k++) {
+        const double tau = 2.0 * M_PI * k / n;
+        sum += std::cos(tau - x * std::sin(tau));
+    }
+    return sum / n;
+}
+
+static double integralPattern(double thetaDeg, double ka)
+{
+    const double x = ka * std::sin(std::fabs(thetaDeg) * DEG);
+    if (x == 0)
+        return 1.0;
+    const double a = 2.0 * integralJ1(x) / x;
+    return a * a;
+}
+
+static double dB(double linear) { return 10.0 * std::log10(linear); }
+
+// the half-power argument of (2 J1(x) / x)^2, from the integral
+static double integralHalfPowerArgument()
+{
+    double lo = 1.0, hi = 2.0;
+    for (int i = 0; i < 200; i++) {
+        const double mid = 0.5 * (lo + hi);
+        const double a = 2.0 * integralJ1(mid) / mid;
+        (a * a > 0.5 ? lo : hi) = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
+static bool throws(const std::function<void()>& f)
+{
+    try {
+        f();
+    }
+    catch (omnetpp::cRuntimeError&) {
+        return true;
+    }
+    return false;
+}
+
+%activity:
+CaseRecorder probe(this, 1e-9);
+
+const double kaFigure = 20.0 * M_PI;              // a = 10 c/f, Figure 6.4.1-1
+const double kaBeam = M::kaOfBeamwidth(4.4127);   // TR 38.821 LEO-600 S-band beam
+const double xHalf = integralHalfPowerArgument();
+
+// the half-power argument and the ka of a 4.4127 degree beam
+probe.expectValue("half-power argument of the integral is 1.6163", std::round(xHalf * 1e4) / 1e4, 1.6163);
+probe.expectValue("ka of a 4.4127 deg beam", kaBeam, xHalf / std::sin(4.4127 / 2.0 * DEG));
+probe.expectValue("ka of a 4.4127 deg beam is 41.98", std::round(kaBeam * 100.0) / 100.0, 41.98);
+{
+    const double beamwidth = 2.0 * std::asin(xHalf / kaFigure) / DEG;
+    probe.expectValue("ka 20 pi through its beamwidth and back", M::kaOfBeamwidth(beamwidth), kaFigure);
+}
+
+// the pattern against the integral
+for (double ka : { kaFigure, kaBeam }) {
+    const std::string where = "ka=" + std::to_string(ka) + " ";
+    for (double theta : { 0.0, 0.01, 0.5, 1.0, 2.0, 2.2, 3.0, 4.0, 5.0, 7.5, 10.0, 15.0, 30.0, 60.0, 90.0, -2.0 })
+        probe.expectValue(where + "pattern at " + std::to_string(theta) + " deg",
+                M::satelliteAntennaPattern(theta, ka), integralPattern(theta, ka));
+}
+
+// landmarks of the main beam, in dB (tolerance 1e-9 dB)
+probe.expectValue("bore sight 0 dB", dB(M::satelliteAntennaPattern(0.0, kaBeam)), 0.0);
+probe.expectValue("half the 3 dB beamwidth is -3.0103 dB",
+        dB(M::satelliteAntennaPattern(4.4127 / 2.0, kaBeam)), dB(0.5));
+for (double zero : { 3.8317059702075123, 7.0155866698156187 }) {
+    const double theta = std::asin(zero / kaBeam) / DEG;
+    probe.expectValue("null at the J1 zero " + std::to_string(zero) + " (pattern below 1e-20)",
+            M::satelliteAntennaPattern(theta, kaBeam) < 1e-20 ? 1.0 : 0.0, 1.0);
+}
+{
+    const double theta = std::asin(5.1356223018406826 / kaBeam) / DEG;
+    probe.expectValue("first sidelobe -17.57 dB",
+            std::round(dB(M::satelliteAntennaPattern(theta, kaBeam)) * 100.0) / 100.0, -17.57);
+}
+
+// the nadir angle of a terminal d from the sub-platform point, h0 below the platform
+for (M::Geometry geometry : { M::SPHERICAL, M::FLAT, M::FLAT_ELEVATION_SPHERICAL_RANGE }) {
+    M m;
+    M::Config config;
+    config.geometry = geometry;
+    m.configure(config);
+    const std::string where = geometry == M::SPHERICAL ? "spherical " : geometry == M::FLAT ? "flat " : "flatElevationSphericalRange ";
+    for (double h0 : { 20e3, 600e3, 1200e3 }) {
+        for (double d : { 0.0, 1e3, 21.8e3, 25.04e3, 50e3, 300e3, 1000e3 }) {
+            double expected;
+            if (geometry == M::SPHERICAL) {
+                const double gamma = d / R;
+                expected = std::atan2(R * std::sin(gamma), R + h0 - R * std::cos(gamma)) / DEG;
+            }
+            else
+                expected = std::atan2(d, h0) / DEG;
+            probe.expectValue(where + "nadir angle h0=" + std::to_string(static_cast<int>(h0 / 1e3)) + "km d="
+                    + std::to_string(static_cast<int>(d)) + "m", m.nadirAngle(m.computeGeometry(d, h0)), expected);
+        }
+    }
+}
+
+// rejected inputs
+probe.expectValue("beamwidth 0 rejected", throws([] { M::kaOfBeamwidth(0.0); }) ? 1.0 : 0.0, 1.0);
+probe.expectValue("beamwidth 180 rejected", throws([] { M::kaOfBeamwidth(180.0); }) ? 1.0 : 0.0, 1.0);
+probe.expectValue("negative beamwidth rejected", throws([] { M::kaOfBeamwidth(-1.0); }) ? 1.0 : 0.0, 1.0);
+probe.expectValue("91 deg from the bore sight rejected", throws([&] { M::satelliteAntennaPattern(91.0, kaBeam); }) ? 1.0 : 0.0, 1.0);
+
+probe.summary();
+
+%contains: stdout
+modelchecks=108 modelfailures=0
+
+%not-contains: stdout
+FAILED
