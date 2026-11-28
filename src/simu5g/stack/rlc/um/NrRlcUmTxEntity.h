@@ -23,8 +23,8 @@ using namespace omnetpp;
  * @brief NR (TS 38.322) RLC UM transmission entity.
  *
  * SI + byte-offset (SO) segmentation, one SDU segment per PDU, one sequence
- * number per SDU, emits NrRlcUmDataPdu. Uses an unbounded SDU segmentation
- * buffer (RlcUmTransmitterBuffer).
+ * number per SDU, emits NrRlcUmDataPdu. The SDU segmentation buffer
+ * (RlcUmTransmitterBuffer) is limited to queueSize bytes (tail drop).
  */
 class NrRlcUmTxEntity : public RlcUmTxEntityBase
 {
@@ -34,6 +34,8 @@ class NrRlcUmTxEntity : public RlcUmTxEntityBase
 
     // UM SN field length in bits (TS 38.322: 6 or 12).
     unsigned int sn_FieldLength = 12;
+    int64_t queueSize_ = 0;    // bytes the TX buffer may hold; 0: unlimited
+    static omnetpp::simsignal_t sduDroppedQueueFullSignal_;
 
   public:
 

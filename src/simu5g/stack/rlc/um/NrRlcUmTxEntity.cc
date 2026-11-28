@@ -20,8 +20,11 @@ Define_Module(NrRlcUmTxEntity);
 
 using namespace inet;
 
+simsignal_t NrRlcUmTxEntity::sduDroppedQueueFullSignal_ = cComponent::registerSignal("sduDroppedQueueFull");
+
 void NrRlcUmTxEntity::initMode()
 {
+    queueSize_ = par("queueSize");
     sn_FieldLength = par("sn_FieldLength");
     // 3GPP UM SN field lengths: LTE (TS 36.322) 5 or 10 bits, NR (TS 38.322) 6 or 12 bits.
     if (sn_FieldLength != 5 && sn_FieldLength != 6 && sn_FieldLength != 10 && sn_FieldLength != 12)
@@ -32,6 +35,11 @@ void NrRlcUmTxEntity::initMode()
 bool NrRlcUmTxEntity::storeSdu(inet::Packet *pkt)
 {
     emit(receivedPacketFromUpperLayerSignal_, pkt);
+    if (queueSize_ != 0 && (int64_t)sduBuffer->getStoredBytes() + pkt->getByteLength() >= queueSize_) {
+        // buffer full: the caller drops the SDU (same rule as LteRlcUmTxEntity)
+        emit(sduDroppedQueueFullSignal_, pkt);
+        return false;
+    }
     sduBuffer->addSdu(pkt->getByteLength(), pkt);
     return true;
 }

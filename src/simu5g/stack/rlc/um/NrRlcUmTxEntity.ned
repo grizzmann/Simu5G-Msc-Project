@@ -26,7 +26,10 @@ simple NrRlcUmTxEntity like simu5g.stack.rlc.IRlcTxEntity
         @display("i=block/layer");
         string macModule = default("^.^.mac");  // Set by the enclosing RlcUmEntityBase compound (per leg)
         int sn_FieldLength = default(12);   // UM SN field length in bits: 6 or 12
+        int queueSize @unit(B) = default(2MiB);  // limit on the SDU bytes waiting to be sent; a new SDU that does not fit is dropped (0: unlimited)
 
+        @signal[sduDroppedQueueFull];
+        @statistic[sduDroppedQueueFull](title="SDUs dropped because the TX buffer was full"; source="sduDroppedQueueFull"; record=count,"sum(packetBytes)"; interpolationmode=none);
         @signal[wastedGrantedBytes];
         @statistic[wastedGrantedBytes](title="Wasted granted bytes"; unit="B"; source="wastedGrantedBytes"; record=sum);
         @signal[requestedPduSize];

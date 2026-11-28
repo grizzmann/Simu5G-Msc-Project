@@ -128,6 +128,7 @@ class RlcUmTransmitterBuffer {
 protected:
     std::list<SduUmTxState> txBuffer; // Using list for FIFO order
     uint32_t TX_Next = 0;             // Next SN to be assigned
+    uint64_t storedBytes = 0;         // not yet transmitted bytes of all buffered SDUs
     uint32_t snModulus;
 public:
     RlcUmTransmitterBuffer(uint32_t snBits);
@@ -141,7 +142,11 @@ public:
     virtual void addSdu(uint32_t length, Packet* sduPtr) {
         // In UM, we buffer the SDU and assign SN when it's picked for transmission
         txBuffer.emplace_back(0, length, sduPtr);
+        storedBytes += length;
     }
+
+    // Same value as getTotalPendingBytes(), kept up to date instead of walking the list.
+    uint64_t getStoredBytes() const { return storedBytes; }
 
     /**
      * @brief Forms a UMD PDU segment based on the MAC grant.
@@ -186,6 +191,7 @@ public:
             }
         }
         txBuffer.clear();
+        storedBytes = 0;
     }
 
 

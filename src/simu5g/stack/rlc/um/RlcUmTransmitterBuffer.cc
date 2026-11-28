@@ -38,6 +38,7 @@ PendingSegmentUM RlcUmTransmitterBuffer::getSegmentForGrant(uint32_t grantSize) 
             seg.isValid = true;
             seg.isFull = true;
             currentSdu.markTransmitted(seg.start, seg.end);
+            storedBytes -= seg.end - seg.start + 1;
             txBuffer.pop_front();
             return seg;
         }
@@ -48,6 +49,7 @@ PendingSegmentUM RlcUmTransmitterBuffer::getSegmentForGrant(uint32_t grantSize) 
         seg.isValid = true;
 
         currentSdu.markTransmitted(seg.start, seg.end);
+        storedBytes -= seg.end - seg.start + 1;
 
         // 5.2.2.1.1: If segment maps to the last byte, increment TX_Next
         if (seg.end == currentSdu.totalLength - 1) {
